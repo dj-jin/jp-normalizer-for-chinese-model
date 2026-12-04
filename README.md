@@ -189,6 +189,22 @@ jp-normalizer-for-chinese-model/
 
 ---
 
+## アンインストール（元に戻す手順）
+
+いつでも次の 2 ステップで元の状態に戻せます。
+
+1. **Hermes プラグインを削除する**
+   ```bash
+   hermes plugins uninstall jp-normalizer-for-chinese-model
+   ```
+2. **Basalt パッチを元に戻す**（適用時に自動作成された `.bak` から復元されます）
+   ```bash
+   python basalt-thinking-prefix/apply_patch.py --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64" --revert
+   ```
+   あわせて、`basalt_config.local.json` に追加した `"thinking-prefix"` の行を削除して Basalt と Hermes を再起動してください。
+
+---
+
 ## ライセンス
 
 MIT License — Copyright (c) 2026 DJ Jin
