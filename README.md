@@ -186,7 +186,7 @@ jp-normalizer-for-chinese-model/
 │   ├── apply_patch.py                    # 自動適用・チェック・復元ツール
 │   └── basalt_config.example.json        # Basalt 設定ファイルの記入例
 ├── tests/
-│   ├── test_jp_normalizer.py             # プラグインの単体テスト（20ケース）
+│   ├── test_jp_normalizer.py             # プラグインの単体テスト（21ケース）
 │   └── test_basalt_thinking_prefix.py    # Basalt パッチ適用ツールのテスト
 ├── README.md
 ├── LICENSE

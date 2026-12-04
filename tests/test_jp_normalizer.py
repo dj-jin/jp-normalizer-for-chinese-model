@@ -499,7 +499,32 @@ def main():
     finally:
         mod.detector.set_replacements(orig_reps)
 
-    print("ALL 20 TESTS PASSED")
+    # Case 21: Background review / detached fork threads inheriting platform="desktop" emit NO progress card and NO LLM call
+    import threading
+    emitted21 = []
+    orig_pub21 = mod._publish_session_event
+    try:
+        mod._publish_session_event = lambda sid, ev_type, payload: (emitted21.append((sid, ev_type, payload)) or True)
+        bg_out = {}
+
+        def _bg_worker():
+            bg_out["clean"] = mod.gate_text(make_ctx(no_llm), "还是有问题です。", session_id="local-bg", platform="desktop")
+            bg_out["dict"] = mod.gate_text(make_ctx(no_llm), "设置を確認しました。", session_id="local-bg", platform="desktop")
+
+        th = threading.Thread(target=_bg_worker, name="bg-review")
+        th.start()
+        th.join(timeout=5)
+        assert not th.is_alive()
+        assert bg_out["clean"] is None, bg_out
+        assert bg_out["dict"] == "設定を確認しました。", bg_out
+        assert emitted21 == [], emitted21
+        assert mod.gate_text(make_ctx(no_llm), "还是有问题です。", session_id="local-bg", platform="background_review") is None
+        assert mod.gate_text(make_ctx(no_llm), "还是有问题です。", session_id="local-bg", platform="plugin_fork:demo") is None
+        assert emitted21 == [], emitted21
+    finally:
+        mod._publish_session_event = orig_pub21
+
+    print("ALL 21 TESTS PASSED")
 
 
 if __name__ == "__main__":

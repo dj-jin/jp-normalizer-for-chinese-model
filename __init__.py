@@ -10,6 +10,7 @@ import html
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -24,7 +25,8 @@ _PLUGIN_DIR = Path(__file__).resolve().parent
 _REPLACE_WORDS_PATH = _PLUGIN_DIR / "replace-words.json"
 _AUDIT_LOG_PATH = _PLUGIN_DIR / "display-gate.jsonl"
 
-_INTERNAL_PLATFORMS = frozenset({"subagent", "curator"})
+_INTERNAL_PLATFORMS = frozenset({"subagent", "curator", "background_review"})
+_INTERNAL_THREAD_PREFIXES = ("bg-review", "bg-", "plugin-fork")
 _MAX_DETAIL_ITEMS = 20
 _MAX_SNIPPET_CHARS = 120
 _MAX_DIFF_CHARS = 360
@@ -1124,6 +1126,39 @@ def _restore_review_records(records: list[dict[str, Any]], prot: _ProtectedText)
     return restored
 
 
+def _detect_internal_origin(platform: str) -> str:
+    """Return a non-empty origin tag when running in a non-user-facing internal/background turn.
+
+    Hermes's ``background_review`` and plugin forks inherit the parent session's ``platform``
+    (e.g. ``desktop``) and ``session_id`` while running on a silenced daemon thread. Detecting
+    them prevents emitting stray Desktop progress cards or wasting an LLM review call.
+    """
+    norm_platform = (platform or "").strip().lower()
+    if norm_platform in _INTERNAL_PLATFORMS or norm_platform.startswith("plugin_fork:"):
+        return norm_platform
+    try:
+        from agent.turn_facade import detached_fork_origin
+
+        fork_origin = (detached_fork_origin() or "").strip()
+        if fork_origin:
+            return fork_origin
+    except Exception:
+        pass
+    try:
+        from agent import thread_scoped_output as _tso
+
+        ident = threading.get_ident()
+        for state in getattr(_tso, "_routing_states", {}).values():
+            if getattr(state, "silenced", {}).get(ident, 0) > 0:
+                return "silenced_thread"
+    except Exception:
+        pass
+    tname = (threading.current_thread().name or "").strip().lower()
+    if any(tname.startswith(prefix) for prefix in _INTERNAL_THREAD_PREFIXES):
+        return f"thread:{tname}"
+    return ""
+
+
 def _gate_internal(
     original: str,
     cleaned_original: str,
@@ -1132,7 +1167,7 @@ def _gate_internal(
     session_id: str,
     platform: str,
 ) -> Optional[str]:
-    """Lightweight gate for internal agent turns (subagent/curator): deterministic word replacement only (no LLM, no footer)."""
+    """Lightweight gate for internal agent turns (subagent/curator/background_review): deterministic word replacement only (no LLM, no footer, no progress card)."""
     if direct["replacements"]:
         restored = prot.restore(direct["text"])
         _audit({
@@ -1158,9 +1193,9 @@ def gate_text(ctx: Any, original: str, session_id: str = "", platform: str = "")
     if direct["replacements"]:
         _audit({"event": "JS_REPLACED", "sessionId": session_id, "replacements": direct["replacements"]})
 
-    norm_platform = (platform or "").strip().lower()
-    if norm_platform in _INTERNAL_PLATFORMS:
-        return _gate_internal(original, cleaned_original, prot, direct, session_id, norm_platform)
+    internal_origin = _detect_internal_origin(platform)
+    if internal_origin:
+        return _gate_internal(original, cleaned_original, prot, direct, session_id, internal_origin)
 
     found = detector.detect(direct["inspection_text"])
     foreign_count = sum(len(item["chars"]) + len(item["strong"]) + len(item["patterns"]) for item in found["odd"])
