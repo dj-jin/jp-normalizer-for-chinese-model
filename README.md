@@ -140,10 +140,22 @@ Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt
   - Qwen3.8 系は低い `temperature`（`0.3` 等）で思考ループに入りやすいため、`__init__.py` の `_correct_diff()` / `_call_diff_llm_fast()` で `temperature=1.0` を指定しています。別モデル（DeepSeek・GLM・Gemma 等）へ移植する場合は、そのモデルの推奨温度に合わせてください。
   - 校閲の厳しさや修正ルールを変えたい場合は、`__init__.py` の `_CORRECTION_DIFF_SYSTEM`（校閲 AI への指示文）と `replace-words.json`（0 秒で機械置換する単語辞書）を調整してください。
 
-#### 5. 将来の Hermes アップデートで裏方処理に「日本語校閲」カードが単独で出たとき（v0.23.6 では対応済み）
-- **起きやすい症状**：返答が終わった数秒後に、返答本文がないのに「日本語校閲」の進捗カードだけが単独で表示される。
-- **原因**：Hermes の裏方機能（`background_review` 等）が親チャットと同じ `platform`・`session_id` を引き継いで動くため、裏方ターンと判別できないと通常回答として校閲＆進捗表示をしてしまいます。
-- **見る場所と直し方**：`__init__.py` の **`_detect_internal_origin()`** で裏方スレッドやフォークを判定しています。将来の Hermes アップデートで裏方スレッド名や判定 API が変わった場合は、この関数へ条件を追加してください。
+#### 5. Hermes 本体がバージョンアップしたときの確認・追従方法
+- **基本の挙動**：通常は `hermes update` をしてもプラグインはそのまま動きます。まずはアップデート後に `hermes plugins list` で `enabled` になっているか、チャットで校閲が数秒で動くかを確認してください。
+- **もし動かなくなった・急に遅くなった・進捗カードが変になった場合**：
+  このプラグインが Hermes 本体の内部 API とつながっているのは `__init__.py` の次の 4 箇所だけです。症状に合わせて該当箇所を確認してください：
+  1. **プラグイン自体が読み込まれない／校閲が動かない** → `register()`（`transform_llm_output` フック・`llm_request` ミドルウェアの登録）
+  2. **校閲が急に遅くなった・タイムアウトするようになった** → `_call_diff_llm_fast()`（`agent.auxiliary_client.call_llm` / `_read_main_provider`・`agent.plugin_llm._extract_text` の呼び出し。名前が変わると高速モードがスキップされ標準呼び出しへ落ちます）
+  3. **返答後に「日本語校閲」カードだけが単独で出るようになった**（v0.23.6 では対応済み） → `_detect_internal_origin()`（`agent.turn_facade.detached_fork_origin()`・`agent.thread_scoped_output`・裏方スレッド名の判定）
+  4. **校閲中の「日本語校閲」進捗カードが表示されなくなった** → `_publish_session_event()`（`gateway.session_plugin_rpc.publish_session_event`）
+
+> **AI コーディングエージェント（Codex / Claude Code / Cursor 等）に新 Hermes への追従を任せるときのコピペ指示**：
+> ```text
+> Hermes Agent を新バージョンへアップデートしたので、このプラグイン（jp-normalizer-for-chinese-model）の __init__.py を最新版の Hermes に合わせて点検・修正してください。
+> 1. Hermes 本体のソースコードを確認し、__init__.py の 4 箇所（register のフック/ミドルウェア登録、_call_diff_llm_fast の auxiliary_client 呼び出し、_detect_internal_origin の裏方フォーク/スレッド判定、_publish_session_event の進捗イベント送信）が新 Hermes の API と一致しているか確認する
+> 2. 変更があった箇所だけ新 Hermes に合わせて修正する（校閲時の enable_thinking=False ＋ json_schema ＋ max_tokens の高速動作と、メイン会話の思考設定に触れない方針は維持すること）
+> 3. 最後に tests/test_jp_normalizer.py が全件パスし、Hermes の PluginManager でエラーなくロードできることを確認する
+> ```
 
 ---
 
