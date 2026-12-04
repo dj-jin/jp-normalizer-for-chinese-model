@@ -450,20 +450,98 @@ def _apply_diff_edits(text: str, edits: list[tuple[str, str]]) -> tuple[str, lis
     return cur, applied
 
 
+_DIFF_EDITS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "edits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "before": {"type": "string"},
+                    "after": {"type": "string"},
+                },
+                "required": ["before", "after"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["edits"],
+    "additionalProperties": False,
+}
+
+
+def _call_diff_llm_fast(
+    ctx: Any,
+    messages: list[dict[str, str]],
+    *,
+    max_tokens: int,
+    timeout: float,
+) -> Optional[str]:
+    """Use non-thinking + json_schema on custom/local OpenAI-compatible servers (e.g. Basalt/llama.cpp).
+
+    Returns the raw JSON text on success, or ``None`` to fall back cleanly to ``ctx.llm.complete``.
+    """
+    llm = getattr(ctx, "llm", None)
+    if llm is None or type(llm).__name__ != "PluginLlm" or getattr(llm, "_sync_caller", None) is not None:
+        return None
+    try:
+        from agent.auxiliary_client import _read_main_provider, call_llm
+        from agent.plugin_llm import _extract_text
+    except Exception:
+        return None
+    try:
+        provider = (_read_main_provider() or "").strip().lower()
+    except Exception:
+        provider = ""
+    if provider != "custom" and not provider.startswith("custom:"):
+        return None
+    try:
+        resp = call_llm(
+            messages=messages,
+            temperature=1.0,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            extra_body={
+                "max_tokens": max_tokens,
+                "chat_template_kwargs": {"enable_thinking": False},
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "jp_diff_edits",
+                        "schema": _DIFF_EDITS_SCHEMA,
+                        "strict": True,
+                    },
+                },
+            },
+        )
+        text = _extract_text(resp)
+        return text if isinstance(text, str) and text.strip() else None
+    except Exception as exc:
+        logger.debug("jp-normalizer fast non-thinking review unavailable; falling back to ctx.llm.complete: %s", exc)
+        return None
+
+
 def _correct_diff(ctx: Any, text: str, hints: str = "") -> list[tuple[str, str]]:
     if not hasattr(ctx, "llm") or ctx.llm is None:
         raise RuntimeError("ctx.llm is unavailable")
     payload: dict[str, Any] = {"text": text}
     if hints:
         payload["hints"] = hints
+    messages = [
+        {"role": "system", "content": _CORRECTION_DIFF_SYSTEM},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+    ]
+    max_tokens = min(4096, max(1024, len(text) * 2))
+    timeout = 45.0
+    fast_text = _call_diff_llm_fast(ctx, messages, max_tokens=max_tokens, timeout=timeout)
+    if fast_text is not None:
+        return parse_diff_edits(fast_text)
     result = ctx.llm.complete(
-        messages=[
-            {"role": "system", "content": _CORRECTION_DIFF_SYSTEM},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-        ],
+        messages=messages,
         temperature=1.0,
-        max_tokens=min(4096, max(1024, len(text) * 2)),
-        timeout=45.0,
+        max_tokens=max_tokens,
+        timeout=timeout,
         purpose="jp-normalizer-for-chinese-model.correction",
     )
     return parse_diff_edits(result.text or "")

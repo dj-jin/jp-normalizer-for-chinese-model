@@ -524,7 +524,23 @@ def main():
     finally:
         mod._publish_session_event = orig_pub21
 
-    print("ALL 21 TESTS PASSED")
+    # Case 22: _DIFF_EDITS_SCHEMA is strict and _correct_diff uses fast path when available and falls back cleanly otherwise
+    assert mod._DIFF_EDITS_SCHEMA["required"] == ["edits"]
+    assert mod._DIFF_EDITS_SCHEMA["additionalProperties"] is False
+    item_schema = mod._DIFF_EDITS_SCHEMA["properties"]["edits"]["items"]
+    assert item_schema["required"] == ["before", "after"] and item_schema["additionalProperties"] is False
+    orig_fast = mod._call_diff_llm_fast
+    try:
+        mod._call_diff_llm_fast = lambda ctx, msgs, *, max_tokens, timeout: '{"edits":[{"before":"还是有问题","after":"まだ問題があります"}]}'
+        res22 = mod.gate_text(make_ctx(no_llm), "还是有问题です。")
+        assert res22 is not None and res22.startswith("まだ問題がありますです。\n\n"), res22
+        mod._call_diff_llm_fast = lambda ctx, msgs, *, max_tokens, timeout: None
+        res22_fb = mod.gate_text(make_ctx(lambda t, h: [{"before": "还是有问题", "after": "まだ課題があります"}]), "还是有问题です。")
+        assert res22_fb is not None and res22_fb.startswith("まだ課題がありますです。\n\n"), res22_fb
+    finally:
+        mod._call_diff_llm_fast = orig_fast
+
+    print("ALL 22 TESTS PASSED")
 
 
 if __name__ == "__main__":
