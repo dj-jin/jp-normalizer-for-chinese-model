@@ -99,6 +99,7 @@ hermes plugins install dj-jin/jp-normalizer-for-chinese-model --enable
 - インストール先（macOS / Linux）：`~/.hermes/plugins/jp-normalizer-for-chinese-model/`
 
 ※手動で入れる場合は、このリポジトリ一式を上記の場所へコピーし、`config.yaml` の `plugins.enabled` に `jp-normalizer-for-chinese-model` を追加してください。
+※もしインストールや有効化の途中で `invalid peer certificate: UnknownIssuer` のような英語のエラーが出た場合は、下の [インストール時に証明書エラーが出るとき](#インストール時に証明書エラーが出るとき) をご覧ください。
 
 ### Step 2：Basalt に `thinking-prefix` パッチを当てる
 
@@ -191,6 +192,40 @@ jp-normalizer-for-chinese-model/
 ├── LICENSE
 └── .gitignore
 ```
+
+---
+
+## インストール時に証明書エラーが出るとき
+
+`hermes plugins install` や `hermes plugins enable` を実行したときに、次のようなメッセージが出て止まってしまうことがあります。
+
+```text
+invalid peer certificate: UnknownIssuer
+```
+
+**原因はプラグインの不具合ではありません。**
+パソコンに入っている **ウイルス対策ソフト（Norton など）の通信チェック機能** や **会社・学校のネットワーク（プロキシ）** が通信の安全確認を行う際、通信の証明書を独自のものに差し替えるため、Hermes の裏側で動くツール（`uv`）が「知らない証明書だ」と警戒して止まってしまう現象です。
+
+**直し方（そのままコピーして実行するだけ）**
+
+「パソコン（OS）が信頼している証明書をそのまま使ってよい」と伝える設定（`UV_NATIVE_TLS=true`）を 1 行足して実行すれば解決します。
+
+- **Windows（PowerShell）の場合**
+  ```powershell
+  $env:UV_NATIVE_TLS = "true"
+  hermes plugins install dj-jin/jp-normalizer-for-chinese-model --enable
+  ```
+- **Windows（コマンドプロンプト）の場合**
+  ```cmd
+  set UV_NATIVE_TLS=true
+  hermes plugins install dj-jin/jp-normalizer-for-chinese-model --enable
+  ```
+- **macOS / Linux の場合**
+  ```bash
+  UV_NATIVE_TLS=true hermes plugins install dj-jin/jp-normalizer-for-chinese-model --enable
+  ```
+
+> **※すでにインストール自体は終わっていて、最後の有効化（`--enable`）だけ失敗していた場合**は、上の 2 行目（macOS / Linux は後半）を `hermes plugins enable jp-normalizer-for-chinese-model` に変えて実行してください。
 
 ---
 
