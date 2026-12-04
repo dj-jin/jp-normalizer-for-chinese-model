@@ -1,0 +1,194 @@
+# jp-normalizer-for-chinese-model
+
+Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt** で日本語運用すると、ときどき簡体字や韓国語、不自然な英語が文章に混ざってしまいます。
+
+このリポジトリは、そうした外国語の混入を防ぎ、**普段の応答スピードを落とさずに自然な日本語だけを表示するための「Basalt 用パッチ ＋ Hermes Agent プラグイン」のセット**です。
+
+追加のライブラリは一切不要で、Python 標準機能だけで動きます。
+
+---
+
+## どんな悩みを解決するの？
+
+中国系モデルは日本語がとても上手ですが、長文や敬語・難しい質問になると、次のような崩れが急に混ざることがあります。
+
+- **簡体字や中国語 IT 用語が混ざる**（例：`设置`、`文件`、`程序`、`日志`、`氛围`、`风刺`）
+- **韓国語やロシア語が一瞬だけ混ざる**（例：`させていただきたい와는`）
+- **日本語の途中に変な英語が紛れる**（例：`お budgets のご要望`、`suchようなこと`、`isolatedな`、`corrected 版`）
+- **不自然な省略語や翻訳調になる**（例：`出力形`、`返却形`、`発番`）
+- **モデルが末尾に勝手な言い訳を足す**（例：`※作成中に気づいた点：本文中に誤って…`）
+
+---
+
+## なぜ「Basalt ＋ Hermes」の 2 つセットなのか？
+
+片方だけだと「外国語がたくさん出てしまい、あとから直すのに何分も待たされる」状態になりがちです。
+そこで、**「入口で防ぐ」＋「出口で仕上げる」** の 2 段構えにしています。
+
+```text
+[あなたの質問]
+      │
+      ▼
+① Basalt パッチ（入口・待ち時間 0 秒）
+   思考の書き出しに「日本語で考える。ここでは、」を自動挿入
+   → 頭の中からほぼ 100% 日本語になり、外国語の混入が激減！
+      │
+      ▼
+② Hermes プラグイン（出口）
+   ・裏方の作業（subagent 等） → 決まった単語だけ 0 秒で置き換え（待ち時間なし）
+   ・ユーザーへの最終回答だけ → 残った崩れを 1 回でチェック＆修正して表示
+      │
+      ▼
+[自然な日本語の回答]
+```
+
+---
+
+## Hermes プラグインの 4 つの特徴
+
+1. **最初から日本語で答えるよう誘導 ＋ 履歴をきれいに保つ**
+   - リクエストごとに「日本語で考え、日本語で答える」ルールをシステム指示の先頭へ自動で入れます。
+   - 次のターンで過去の会話をモデルへ渡すときは、前回の検査フッターや赤字表示を自動で取り除くため、モデルがログを真似したり混乱したりしません。
+2. **裏方エージェントでは待たされない（0 秒処理）**
+   - ユーザーに直接見せない裏側の処理（`subagent` や `curator`）では、AI による校閲を行わず、決まった中国語単語の置き換え（`设置 → 設定` など）だけを瞬時に行います。
+3. **最終回答は「直す場所だけ」を 1 回で修正**
+   - コードブロック・コマンド・URL・ファイルパス・設定名（`config.toml` や `file_path` など）は壊れないようしっかり保護しつつ、本文中に紛れた不自然な英語（`budgets`、`such` 等）や勝手な言い訳メモはそのまま見つけて直します。
+   - 本文を丸ごと書き直させるのではなく、**「修正する箇所の前後だけ」** を AI に返してもらい、Python が一瞬で差し替えます（問題なければ数トークンで即終了）。
+   - Qwen3.8 系モデルが思考ループに陥らないよう、校閲時は推奨の **`temperature=1.0`** を使っています。
+   - もし 2 回やり直しても外国語文字が残ってしまった場合だけ、未修正の文字を赤字で目立たせてお知らせします。
+4. **普段は 1 行、直したときだけクリックで詳細を開けるスッキリ表示**
+   - 問題がなかったときは、邪魔にならない 1 行表示だけです：
+     ```text
+     [日本語検査] 置換:無し / 校閲:問題なし(8秒)
+     ```
+   - 単語の置き換えや校閲での修正があったときだけ、**クリックで開ける入れ子の折りたたみ表示**になります。外側の `[日本語検査]` をクリックすると **「置換」** と **「校閲」** が別々に並び、それぞれをクリックして中身を確認できます：
+     ```text
+     ▼ [日本語検査] 置換:1件 / 校閲:2件修正(10秒)
+       ▼ 置換 (1件)
+         ・设置 → 設定 (1回)
+       ▼ 校閲 (2件修正・10秒)
+         ・箇所 1/2 (1回目・修正済)
+           前: お budgets のご要望
+           後: ご予算のご要望
+         ・箇所 2/2 (1回目・削除)
+           前: ※作成中に気づいた点：本文中に誤って…
+           後: (削除)
+     ```
+   - ※この折りたたみログは次のターンで AI へ送る前に自動で消えるため、会話履歴が汚れることはありません。
+
+---
+
+## 動作確認済みの環境
+
+- **推奨・検証済みセット**: **Hermes Agent（v0.23.6） ＋ Basalt（v0.6.2） ＋ Qwen3.8-Flash-Next**
+- ※Hermes プラグイン単体でも、ほかの推論サーバー（llama.cpp / vLLM / LM Studio / Ollama / 各種 API）で動作します。ただし、速度と安定性を最大限に引き出すには Basalt パッチとの併用をおすすめします。
+
+---
+
+## かんたん導入手順（2 ステップ）
+
+### Step 1：Basalt に `thinking-prefix` パッチを当てる
+
+まず、Basalt のフォルダに対して同梱のパッチスクリプトを実行します。
+実行前に元のファイルは自動で `.bak` としてバックアップされるため、あとからいつでも元に戻せます。
+
+```bash
+# 1. まずは事前チェック（ファイルは変更されません）
+python basalt-thinking-prefix/apply_patch.py --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64" --check
+
+# 2. 問題なければ適用
+python basalt-thinking-prefix/apply_patch.py --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64"
+```
+
+次に、Basalt の設定ファイル（`basalt_config.local.json`）へ `"thinking-prefix"` と `"parallel": 2` を書き足して Basalt を再起動します（設定例：[basalt-thinking-prefix/basalt_config.example.json](./basalt-thinking-prefix/basalt_config.example.json)、詳しい説明：[basalt-thinking-prefix/README.md](./basalt-thinking-prefix/README.md)）。
+
+```json
+{
+  "alias": "qwen38-fn",
+  "parallel": 2,
+  "fit-max-tokens": true,
+  "thinking-prefix": "日本語で考える。ここでは、"
+}
+```
+
+> **ちょっとしたコツ**: `"parallel": 2` 以上にしておくと、校閲を別の枠で処理してくれるため、メイン会話の記憶（KV キャッシュ）が消えずに済み、次の返答も速いまま保てます。
+
+### Step 2：Hermes Agent にプラグインを入れる
+
+```bash
+hermes plugins install dj-jin/jp-normalizer-for-chinese-model --enable
+```
+
+※手動で入れる場合は、このフォルダ一式を以下にコピーし、`config.yaml` の `plugins.enabled` に `jp-normalizer-for-chinese-model` を追加してください。
+
+- Windows: `%LOCALAPPDATA%\hermes\plugins\jp-normalizer-for-chinese-model\`
+- macOS / Linux: `~/.hermes/plugins/jp-normalizer-for-chinese-model/`
+
+導入後、Hermes（または Hermes Desktop）を再起動すれば完了です！
+
+---
+
+## あわせて設定すると便利な項目（セッション名の中国語化を防ぐ）
+
+Hermes がチャット履歴のタイトルを自動で付ける処理は、プラグインの外側で動いています。
+`config.yaml` に次の 3 行を足しておくと、セッション名もきちんと日本語で付くようになります。
+
+```yaml
+auxiliary:
+  title_generation:
+    language: "Japanese (日本語のみで書き、中国語や簡体字は使わないこと)"
+```
+
+---
+
+## よく出る単語を自分で追加したいとき
+
+- **待ち時間 0 秒で自動置換する単語**: 同梱の [replace-words.json](./replace-words.json) を開いて `"元の語句": "置き換え後"` を書き足すだけです（Python コードを触る必要はありません）。
+  ```json
+  {
+    "设置": "設定",
+    "程序": "プログラム",
+    "日志": "ログ"
+  }
+  ```
+- **校閲 AI にこっそり注意を促す語句（日本語でも使う紛らわしい語など）**: `detector.py` の `MAP` で調整できます。
+
+---
+
+## 動作テストの実行
+
+Python 3.10 以降があれば、追加インストールなしでテストを実行できます。
+
+```bash
+python tests/test_jp_normalizer.py
+python tests/test_basalt_thinking_prefix.py
+```
+
+---
+
+## ファイル構成
+
+```text
+jp-normalizer-for-chinese-model/
+├── plugin.yaml                           # Hermes プラグインの設定情報
+├── __init__.py                           # Hermes プラグイン本体
+├── detector.py                           # 外国語文字の検出と単語の自動置換
+├── char_set.py                           # 日本語で使わない漢字（簡体字など）の一覧
+├── replace-words.json                    # 0 秒で自動置換する単語辞書（初期 60 語）
+├── basalt-thinking-prefix/               # Basalt 用 thinking-prefix パッチ一式
+│   ├── README.md                         # Basalt 側の詳しい手順
+│   ├── apply_patch.py                    # 自動適用・チェック・復元ツール
+│   └── basalt_config.example.json        # Basalt 設定ファイルの記入例
+├── tests/
+│   ├── test_jp_normalizer.py             # プラグインの単体テスト（20ケース）
+│   └── test_basalt_thinking_prefix.py    # Basalt パッチ適用ツールのテスト
+├── README.md
+├── LICENSE
+└── .gitignore
+```
+
+---
+
+## ライセンス
+
+MIT License — Copyright (c) 2026 DJ Jin

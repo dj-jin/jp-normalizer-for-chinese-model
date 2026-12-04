@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+*.pyo
+display-gate.jsonl
+.DS_Store
+Thumbs.db

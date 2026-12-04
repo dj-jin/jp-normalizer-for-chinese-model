@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "alias": "qwen38-fn",
+      "model": "path/to/Qwen3.8-FN.basalt",
+      "max-context": 131072,
+      "parallel": 2,
+      "fit-max-tokens": true,
+      "thinking-prefix": "日本語で考える。ここでは、"
+    }
+  ],
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080
+  }
+}
