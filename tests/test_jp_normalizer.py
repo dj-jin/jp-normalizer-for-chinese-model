@@ -540,7 +540,55 @@ def main():
     finally:
         mod._call_diff_llm_fast = orig_fast
 
-    print("ALL 22 TESTS PASSED")
+    # Case 23: Partial edit match keeps matched edits and carries progress into attempt 2 to finish remaining items
+    calls23 = []
+
+    def partial_then_finish(text, hints):
+        calls23.append(text)
+        if len(calls23) == 1:
+            return [
+                {"before": "还是有问题です。", "after": "まだ問題があります。"},
+                {"before": "存在しない誤抜粋", "after": "無視されるべき"},
+            ]
+        # Attempt 2 must receive the already-patched text from attempt 1!
+        assert "まだ問題があります。" in text and "还是有问题" not in text, text
+        return [{"before": "非常感谢します。", "after": "深く感謝します。"}]
+
+    res23 = mod.gate_text(make_ctx(partial_then_finish), "还是有问题です。\n非常感谢します。")
+    assert res23 is not None
+    body23, footer23 = res23.rsplit("\n\n", 1)
+    assert body23 == "まだ問題があります。\n深く感謝します。", body23
+    assert len(calls23) == 2
+    assert_details_footer(mod, footer23, "置換:無し / 校閲:2件修正(")
+    assert "<strong>箇所 1/2</strong> (1回目・修正済)" in footer23
+    assert "<strong>箇所 2/2</strong> (2回目・修正済)" in footer23
+
+    # Case 24: Multi-pass cumulative loop continues up to 10 attempts while making progress (and stops after 2 no-progress failures)
+    steps24 = [
+        ("还是有问题", "まだ問題があります"),
+        ("非常感谢", "深く感謝"),
+        ("服务器", "サーバー"),
+        ("数据库", "データベース"),
+    ]
+    seen24 = []
+
+    def one_by_one(text, hints):
+        idx = len(seen24)
+        seen24.append(text)
+        b, a = steps24[idx]
+        return [{"before": b, "after": a}]
+
+    src24 = "1. 还是有问题です。\n2. 非常感谢します。\n3. 服务器を確認。\n4. 数据库を更新。"
+    res24 = mod.gate_text(make_ctx(one_by_one), src24)
+    assert res24 is not None
+    body24, footer24 = res24.rsplit("\n\n", 1)
+    assert body24 == "1. まだ問題がありますです。\n2. 深く感謝します。\n3. サーバーを確認。\n4. データベースを更新。", body24
+    assert len(seen24) == 4
+    assert_details_footer(mod, footer24, "置換:無し / 校閲:4件修正(")
+    assert "<strong>箇所 4/4</strong> (4回目・修正済)" in footer24
+    assert mod._MAX_REVIEW_ATTEMPTS == 10
+
+    print("ALL 24 TESTS PASSED")
 
 
 if __name__ == "__main__":

@@ -27,6 +27,8 @@ _AUDIT_LOG_PATH = _PLUGIN_DIR / "display-gate.jsonl"
 
 _INTERNAL_PLATFORMS = frozenset({"subagent", "curator", "background_review"})
 _INTERNAL_THREAD_PREFIXES = ("bg-review", "bg-", "plugin-fork")
+_MAX_REVIEW_ATTEMPTS = 10
+_MAX_NO_PROGRESS_ATTEMPTS = 2
 _MAX_DETAIL_ITEMS = 20
 _MAX_SNIPPET_CHARS = 120
 _MAX_DIFF_CHARS = 360
@@ -428,21 +430,32 @@ def _apply_diff_edits(text: str, edits: list[tuple[str, str]]) -> tuple[str, lis
     applied: list[tuple[str, str]] = []
     had_deletion = False
     for before, after in edits:
+        matched_before: Optional[str] = None
+        matched_after = after
         if before in cur:
-            cur = cur.replace(before, after, 1)
-            applied.append((before, after))
-            if after == "":
-                had_deletion = True
+            matched_before = before
         else:
             b_stripped = before.strip()
             if b_stripped and b_stripped in cur:
-                a_stripped = after.strip() if after else ""
-                cur = cur.replace(b_stripped, a_stripped, 1)
-                applied.append((b_stripped, a_stripped))
-                if a_stripped == "":
-                    had_deletion = True
-            else:
-                raise ValueError("edit target not found")
+                matched_before = b_stripped
+                matched_after = after.strip() if after else ""
+            elif "\\n" in before or "\\t" in before:
+                b_unesc = before.replace("\\n", "\n").replace("\\t", "\t")
+                a_unesc = after.replace("\\n", "\n").replace("\\t", "\t") if after else ""
+                if b_unesc in cur:
+                    matched_before = b_unesc
+                    matched_after = a_unesc
+                elif b_unesc.strip() and b_unesc.strip() in cur:
+                    matched_before = b_unesc.strip()
+                    matched_after = a_unesc.strip() if a_unesc else ""
+        if matched_before is None:
+            continue
+        cur = cur.replace(matched_before, matched_after, 1)
+        applied.append((matched_before, matched_after))
+        if matched_after == "":
+            had_deletion = True
+    if edits and not applied:
+        raise ValueError("edit target not found")
     if had_deletion:
         cur = re.sub(r"\n{3,}", "\n\n", cur).strip()
     if not cur.strip():
@@ -730,11 +743,12 @@ def _format_footer(
     review_items: Optional[list[dict[str, Any]]] = None,
     review_records: Optional[list[dict[str, Any]]] = None,
     failure_reason: str = "",
+    attempts: int = 2,
 ) -> str:
     """Build 2-part inspection footer (置換 / 校閲): 1-line when spotless, nested <details> when replacements/edits/failure exist."""
     rep_str = f"{replaced_count}件" if replaced_count > 0 else "無し"
     if failed:
-        rev_str = "失敗(2回)"
+        rev_str = f"失敗({attempts}回)"
     elif llm_ran:
         if chunks_reviewed > 0:
             rev_str = f"{chunks_reviewed}件修正({elapsed_s}秒)"
@@ -1292,74 +1306,112 @@ def gate_text(ctx: Any, original: str, session_id: str = "", platform: str = "")
         })
 
     direct_restored = prot.restore(direct["text"]) if direct["replacements"] else cleaned_original
-    code_prot = protect_code_only(direct_restored)
+    working_text = direct_restored
+    working_hints = hints
 
     last_restored: Optional[str] = None
-    last_records: list[dict[str, Any]] = []
+    cumulative_records: list[dict[str, Any]] = []
+    cumulative_post_replacements: list[dict[str, Any]] = []
+    last_attempt_records: list[dict[str, Any]] = []
     last_error = ""
+    attempts_run = 0
+    no_progress_streak = 0
     progress = _ReviewProgress(ctx, session_id)
     try:
-        for attempt in (1, 2):
+        for attempt in range(1, _MAX_REVIEW_ATTEMPTS + 1):
+            attempts_run = attempt
+            code_prot = protect_code_only(working_text)
             attempt_records: list[dict[str, Any]] = []
             try:
                 candidate, edits_applied = _review_diff(
                     ctx,
                     code_prot.masked,
-                    hints,
+                    working_hints,
                     session_id,
                     progress=progress,
                     attempt=attempt,
                     started_at=t0,
                     records_out=attempt_records,
                 )
-                last_records = attempt_records
+                restored_attempt_records = _restore_review_records(attempt_records, code_prot)
+                last_attempt_records = restored_attempt_records
                 if not candidate:
                     raise ValueError("empty correction")
                 normalized = detector.replace_known_words(candidate)
-                post_replaced = sum(int(r.get("count", 0)) for r in normalized["replacements"])
                 if normalized["replacements"]:
                     _audit({"event": "JS_REPLACED", "sessionId": session_id, "afterModel": True, "replacements": normalized["replacements"]})
                 restored = code_prot.restore(normalized["text"])
                 last_restored = restored
                 remaining = detector.detect(protect(restored).masked)
                 if any(item["severity"] == "suspected" for item in remaining["odd"]):
+                    if restored != working_text:
+                        working_text = restored
+                        working_hints = _compact_inspection(remaining) if remaining["odd"] else ""
+                        cumulative_records.extend(restored_attempt_records)
+                        cumulative_post_replacements = _merge_replacements(
+                            cumulative_post_replacements, normalized["replacements"]
+                        )
+                        last_attempt_records = []
+                        no_progress_streak = 0
+                    else:
+                        no_progress_streak += 1
                     raise ValueError("mixed language remains")
+                all_records = cumulative_records + restored_attempt_records
+                changed_records = [rec for rec in all_records if rec.get("changed")]
+                total_edits = len(changed_records)
+                if total_edits > 0:
+                    renumbered: list[dict[str, Any]] = []
+                    c_idx = 0
+                    for rec in all_records:
+                        if rec.get("changed"):
+                            c_idx += 1
+                            renumbered.append({**rec, "part": c_idx, "total": total_edits})
+                        else:
+                            renumbered.append(rec)
+                    all_records = renumbered
                 changed = restored != cleaned_original
                 _audit({
                     "event": "RELEASED",
                     "sessionId": session_id,
                     "method": "llm-diff",
                     "attempt": attempt,
-                    "edits": edits_applied,
+                    "edits": total_edits,
                     "changed": changed,
                 })
                 elapsed_s = max(0, int(round(time.monotonic() - t0)))
                 done_msg = (
-                    f"日本語の校閲が完了しました · {edits_applied}箇所修正({elapsed_s}秒)"
-                    if edits_applied > 0
+                    f"日本語の校閲が完了しました · {total_edits}箇所修正({elapsed_s}秒)"
+                    if total_edits > 0
                     else f"日本語の校閲が完了しました · 問題なし({elapsed_s}秒)"
                 )
                 progress.finish(done_msg, failed=False)
-                all_replacements = _merge_replacements(direct["replacements"], normalized["replacements"])
+                all_replacements = _merge_replacements(
+                    direct["replacements"], cumulative_post_replacements, normalized["replacements"]
+                )
+                post_replaced = sum(int(r.get("count", 0)) for r in _merge_replacements(cumulative_post_replacements, normalized["replacements"]))
                 footer = _format_footer(
                     direct_replaced + post_replaced,
                     foreign_count,
                     review_count,
                     llm_ran=True,
-                    chunks_reviewed=edits_applied,
+                    chunks_reviewed=total_edits,
                     changed=changed,
                     elapsed_s=elapsed_s,
                     replacements=all_replacements,
                     foreign_items=foreign_items,
                     review_items=review_items,
-                    review_records=_restore_review_records(attempt_records, code_prot),
+                    review_records=all_records,
                 )
                 return _append_footer(restored, footer)
             except Exception as exc:
-                if attempt_records:
-                    last_records = attempt_records
+                if exc.args != ("mixed language remains",):
+                    no_progress_streak += 1
+                    if attempt_records and not last_attempt_records:
+                        last_attempt_records = _restore_review_records(attempt_records, code_prot)
                 last_error = str(exc)
                 _audit({"event": "RETRY", "sessionId": session_id, "attempt": attempt, "error": last_error})
+                if no_progress_streak >= _MAX_NO_PROGRESS_ATTEMPTS:
+                    break
 
         _audit({"event": "FAILED", "sessionId": session_id, "original": original})
         progress.finish("日本語の校閲に失敗しました · 未変換箇所を赤字で表示します", failed=True)
@@ -1367,19 +1419,23 @@ def gate_text(ctx: Any, original: str, session_id: str = "", platform: str = "")
         progress.finish("日本語の校閲を中断しました", failed=True)
     fallback_body = last_restored if last_restored is not None else direct_restored
     highlighted_body = _highlight_unconverted(fallback_body)
+    fail_records = cumulative_records + last_attempt_records
     failure_note = ""
-    if last_error and not any(rec.get("error") == last_error for rec in last_records):
+    if last_error and not any(rec.get("error") == last_error for rec in fail_records):
         failure_note = "未変換の文字・語句が残存" if last_error == "mixed language remains" else last_error
+    all_fail_replacements = _merge_replacements(direct["replacements"], cumulative_post_replacements)
+    fail_replaced_total = sum(int(r.get("count", 0)) for r in all_fail_replacements)
     footer = _format_footer(
-        direct_replaced,
+        fail_replaced_total,
         foreign_count,
         review_count,
         failed=True,
-        replacements=list(direct["replacements"]),
+        replacements=all_fail_replacements,
         foreign_items=foreign_items,
         review_items=review_items,
-        review_records=_restore_review_records(last_records, code_prot),
+        review_records=fail_records,
         failure_reason=failure_note,
+        attempts=max(1, attempts_run),
     )
     return _append_footer(highlighted_body, footer)
 
