@@ -87,20 +87,36 @@ Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt
 
 ## かんたん導入手順（2 ステップ）
 
-### Step 1：Basalt に `thinking-prefix` パッチを当てる
-
-まず、Basalt のフォルダに対して同梱のパッチスクリプトを実行します。
-実行前に元のファイルは自動で `.bak` としてバックアップされるため、あとからいつでも元に戻せます。
+### Step 1：Hermes Agent にプラグインを入れる
 
 ```bash
-# 1. まずは事前チェック（ファイルは変更されません）
-python basalt-thinking-prefix/apply_patch.py --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64" --check
-
-# 2. 問題なければ適用
-python basalt-thinking-prefix/apply_patch.py --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64"
+hermes plugins install dj-jin/jp-normalizer-for-chinese-model --enable
 ```
 
-次に、Basalt の設定ファイル（`basalt_config.local.json`）へ `"thinking-prefix"` と `"parallel": 2` を書き足して Basalt を再起動します（設定例：[basalt-thinking-prefix/basalt_config.example.json](./basalt-thinking-prefix/basalt_config.example.json)、詳しい説明：[basalt-thinking-prefix/README.md](./basalt-thinking-prefix/README.md)）。
+これでプラグイン本体と Basalt 用パッチが一式まとめて入ります（別途 `git clone` する必要はありません）。
+
+- インストール先（Windows）：`%LOCALAPPDATA%\hermes\plugins\jp-normalizer-for-chinese-model\`
+- インストール先（macOS / Linux）：`~/.hermes/plugins/jp-normalizer-for-chinese-model/`
+
+※手動で入れる場合は、このリポジトリ一式を上記の場所へコピーし、`config.yaml` の `plugins.enabled` に `jp-normalizer-for-chinese-model` を追加してください。
+
+### Step 2：Basalt に `thinking-prefix` パッチを当てる
+
+Step 1 で入ったフォルダの中の `apply_patch.py` を、Basalt のフォルダに対して実行します。
+実行前に元のファイルは自動で `.bak` としてバックアップされるため、あとからいつでも元に戻せます。
+
+```powershell
+# Windows (PowerShell) の例
+# 1. まずは事前チェック（ファイルは変更されません）
+python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64" --check
+
+# 2. 問題なければ適用
+python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64"
+```
+
+> ※macOS / Linux では `~/.hermes/plugins/jp-normalizer-for-chinese-model/basalt-thinking-prefix/apply_patch.py` を指定してください。手動で `git clone` したフォルダから直接実行することもできます。
+
+次に、Basalt の設定ファイル（`basalt_config.local.json`）へ `"thinking-prefix"` と `"parallel": 2` を書き足します（設定例：[basalt-thinking-prefix/basalt_config.example.json](./basalt-thinking-prefix/basalt_config.example.json)、詳しい説明：[basalt-thinking-prefix/README.md](./basalt-thinking-prefix/README.md)）。
 
 ```json
 {
@@ -113,18 +129,7 @@ python basalt-thinking-prefix/apply_patch.py --basalt-dir "C:\Basalt\basalt-v0.6
 
 > **ちょっとしたコツ**: `"parallel": 2` 以上にしておくと、校閲を別の枠で処理してくれるため、メイン会話の記憶（KV キャッシュ）が消えずに済み、次の返答も速いまま保てます。
 
-### Step 2：Hermes Agent にプラグインを入れる
-
-```bash
-hermes plugins install dj-jin/jp-normalizer-for-chinese-model --enable
-```
-
-※手動で入れる場合は、このフォルダ一式を以下にコピーし、`config.yaml` の `plugins.enabled` に `jp-normalizer-for-chinese-model` を追加してください。
-
-- Windows: `%LOCALAPPDATA%\hermes\plugins\jp-normalizer-for-chinese-model\`
-- macOS / Linux: `~/.hermes/plugins/jp-normalizer-for-chinese-model/`
-
-導入後、Hermes（または Hermes Desktop）を再起動すれば完了です！
+最後に **Basalt** と **Hermes（または Hermes Desktop）** を再起動すれば導入完了です！
 
 ---
 
@@ -191,17 +196,19 @@ jp-normalizer-for-chinese-model/
 
 ## アンインストール（元に戻す手順）
 
-いつでも次の 2 ステップで元の状態に戻せます。
+いつでも次の 2 ステップで元の状態に戻せます（同梱の `apply_patch.py` をそのまま使えるよう、先に Basalt 側を戻してからプラグインを削除するのがおすすめです）。
 
-1. **Hermes プラグインを削除する**
+1. **Basalt パッチを元に戻す**（適用時に自動作成された `.bak` から復元されます）
+   ```powershell
+   # Windows (PowerShell) の例（macOS / Linux は ~/.hermes/plugins/... を指定）
+   python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64" --revert
+   ```
+   あわせて、`basalt_config.local.json` に追加した `"thinking-prefix"` の行を削除します。
+2. **Hermes プラグインを削除する**
    ```bash
    hermes plugins uninstall jp-normalizer-for-chinese-model
    ```
-2. **Basalt パッチを元に戻す**（適用時に自動作成された `.bak` から復元されます）
-   ```bash
-   python basalt-thinking-prefix/apply_patch.py --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64" --revert
-   ```
-   あわせて、`basalt_config.local.json` に追加した `"thinking-prefix"` の行を削除して Basalt と Hermes を再起動してください。
+   最後に Basalt と Hermes を再起動すれば完了です。
 
 ---
 
