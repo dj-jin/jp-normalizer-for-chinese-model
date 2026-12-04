@@ -98,11 +98,36 @@ Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt
   - **llama.cpp / vLLM**：そのまま動くことが多いですが、バージョンによっては `enable_thinking` の代わりに `reasoning_effort: "none"` や `thinking_budget_tokens` へ書き換えてください。
   - **クラウド API（OpenAI / Anthropic / OpenRouter 等）**：現在は `provider == "custom"` のときだけ `_call_diff_llm_fast()` が動く設計です。クラウド API で高速化したい場合は、その分岐を調整し、各 API がサポートする JSON モード・`reasoning_effort` に合わせてください。
 
-#### 2. 入口の `thinking-prefix` パッチは Basalt v0.6.2 専用
-- **起きやすい症状**：プラグイン単体でも外国語は修正できますが、入口の防御がないとメイン会話で簡体字や英語が多発し、出口の校閲で直す量が増えて遅くなります。
-- **見る場所と直し方**：`basalt-thinking-prefix/apply_patch.py` は **Basalt v0.6.2 のソース構成専用** です（別バージョンや別サーバーでは適用できません）。
-  - 他サーバーへ移植する場合は、サーバー側のチャットテンプレート（`.jinja` 等）で `<think>\n` の直後に短い日本語（例：`日本語で考える。ここでは、`）を事前挿入する仕組みへ置き換えてください。
-  - あわせて、挿入した文字列をストリーム先頭の `reasoning_content` として返すと、チャット画面の思考表示も途切れず自然になります。
+#### 2. 入口の `thinking-prefix` パッチを新しい Basalt や他サーバーへ対応させるとき
+- **起きやすい症状**：プラグイン単体でも外国語は修正できますが、入口の防御がないとメイン会話で簡体字や英語が増え、出口の校閲で直す量が増えて遅くなります。
+- **Basalt が新しいバージョン（v0.6.3 以降など）に上がった場合**：
+  1. まずは **`python .../apply_patch.py --basalt-dir "<新Basaltのフォルダ>" --check`** を実行してみてください（ファイルは変更されません）。
+  2. すべて `[適用予定]` と出れば、新バージョンでもそのまま適用できます。
+  3. もし一部に `[不一致]` が出た場合は、Basalt 本体のコードが変わっています。`apply_patch.py` は次の 4 ファイルへ機能を追加しているだけなので、新バージョンの該当箇所に合わせて調整すれば追従できます：
+     - `serve/config.py`：設定項目 `thinking-prefix` と CLI 引数 `--thinking-prefix` を追加
+     - `serve/frontend.py`：リクエスト単位の `chat_template_kwargs.thinking_prefix` を受け付ける処理
+     - `serve/server.py`：起動時に設定値を `Service` へ渡す処理
+     - `serve/service.py`：`<think>\n` の直後に文字列を挿入し、ストリーム先頭の `reasoning_content` として送出する処理
+  4. ※もし将来の Basalt 本体に同様の公式機能が追加された場合は、このパッチ自体を当てる必要はなくなります。
+
+> **AI コーディングエージェント（Codex / Claude Code / Cursor 等）に新 Basalt への追従を任せるときのコピペ指示**：
+> ```text
+> このリポジトリの basalt-thinking-prefix/apply_patch.py を、新しいバージョンの Basalt（フォルダパス：<新Basaltのパス>）に対応させてください。
+> 1. まず --check を実行して [不一致] の箇所を確認する
+> 2. 新 Basalt の serve/{config,frontend,server,service}.py を読み、apply_patch.py の 4 つの役割（設定項目追加・リクエスト単位の上書き受付・Service への引き渡し・<think>\n 直後への文字列挿入とストリーム先頭の reasoning_content 送出）を新コードに合わせて更新する
+> 3. もし新 Basalt 本体に同等の公式機能が既に実装されている場合は、パッチ不要である旨を報告する
+> 4. 更新後、tests/test_basalt_thinking_prefix.py と対象 4 ファイルの py_compile が通ることを確認する
+> ```
+
+- **Basalt 以外のサーバー（llama.cpp / vLLM / Ollama 等）へ移植する場合**：
+  - サーバー側のチャットテンプレート（`.jinja` 等）で `<think>\n` の直後に短い日本語（例：`日本語で考える。ここでは、`）を事前挿入し、あわせてストリーム先頭の `reasoning_content` として補完すると同じ効果が得られます。
+
+> **AI コーディングエージェントに他サーバー向けの Fork・移植を任せるときのコピペ指示**：
+> ```text
+> このリポジトリ（jp-normalizer-for-chinese-model）を <使いたいサーバー名（例：llama.cpp / vLLM）> と <使いたいモデル名> 向けに移植してください。
+> README の「他環境向けに Fork・移植する際の注意点ガイド」を確認し、特に __init__.py の _call_diff_llm_fast()（校閲時の即答モード・JSON 構造化制約・max_tokens の渡し方）と、入口の日本語思考プリフィル方法を対象サーバーの仕様に合わせて調整してください。
+> 最後に tests/test_jp_normalizer.py が全件パスすることを確認してください。
+> ```
 
 #### 3. サーバーの同時実行スロット数は「2 以上」にする
 - **起きやすい症状**：校閲自体は数秒で終わるのに、次のターンでメイン会話の読み込みが毎回最初からやり直しになり、極端に遅くなる。
