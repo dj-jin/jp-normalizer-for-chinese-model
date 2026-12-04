@@ -27,9 +27,9 @@ _AUDIT_LOG_PATH = _PLUGIN_DIR / "display-gate.jsonl"
 
 _INTERNAL_PLATFORMS = frozenset({"subagent", "curator", "background_review"})
 _INTERNAL_THREAD_PREFIXES = ("bg-review", "bg-", "plugin-fork")
-_MAX_REVIEW_ATTEMPTS = 10
+_MAX_REVIEW_ATTEMPTS = 50
 _MAX_NO_PROGRESS_ATTEMPTS = 2
-_MAX_DETAIL_ITEMS = 20
+_MAX_DETAIL_ITEMS: Optional[int] = None
 _MAX_SNIPPET_CHARS = 120
 _MAX_DIFF_CHARS = 360
 _SEGMENT_LINE_LIMIT = 300
@@ -655,17 +655,19 @@ def _build_nested_details(
     elapsed_s: int,
     failed: bool,
     failure_reason: str = "",
+    attempts: int = 2,
 ) -> str:
     sections: list[str] = []
 
     if replaced_count > 0 and replacements:
         li_items: list[str] = []
-        for r in replacements[:_MAX_DETAIL_ITEMS]:
+        shown_reps = replacements[:_MAX_DETAIL_ITEMS] if _MAX_DETAIL_ITEMS is not None else replacements
+        for r in shown_reps:
             src = _escape_html(str(r.get("from", "")))
             dst = _escape_html(str(r.get("to", "")))
             cnt = int(r.get("count", 0))
             li_items.append(f"<li><code>{src}</code> → <code>{dst}</code> ({cnt}回)</li>")
-        if len(replacements) > _MAX_DETAIL_ITEMS:
+        if _MAX_DETAIL_ITEMS is not None and len(replacements) > _MAX_DETAIL_ITEMS:
             li_items.append(f"<li>ほか {len(replacements) - _MAX_DETAIL_ITEMS} 件</li>")
         sections.append(
             f"<details><summary><small>置換 ({replaced_count}件)</small></summary>\n"
@@ -675,13 +677,14 @@ def _build_nested_details(
 
     if llm_ran or failed:
         if failed:
-            rev_summary = "校閲 (失敗・2回)"
+            rev_summary = f"校閲 (失敗・{attempts}回)"
         elif chunks_reviewed > 0:
             rev_summary = f"校閲 ({chunks_reviewed}件修正・{elapsed_s}秒)"
         else:
             rev_summary = f"校閲 (問題なし・{elapsed_s}秒)"
         li_items = []
-        for rec in review_records[:_MAX_DETAIL_ITEMS]:
+        shown_recs = review_records[:_MAX_DETAIL_ITEMS] if _MAX_DETAIL_ITEMS is not None else review_records
+        for rec in shown_recs:
             part = rec.get("part", 1)
             total = rec.get("total", 1)
             att = rec.get("attempt", 1)
@@ -705,7 +708,7 @@ def _build_nested_details(
                 prev_html = _format_inline_snippet(rec.get("before", ""), 140)
                 body_html = f"<br>対象: <code>{prev_html}</code>"
             li_items.append(f"<li><strong>箇所 {part}/{total}</strong> ({att}回目・{status}){body_html}</li>")
-        if len(review_records) > _MAX_DETAIL_ITEMS:
+        if _MAX_DETAIL_ITEMS is not None and len(review_records) > _MAX_DETAIL_ITEMS:
             li_items.append(f"<li>ほか {len(review_records) - _MAX_DETAIL_ITEMS} 箇所</li>")
         if failed and failure_reason:
             li_items.append(f"<li><strong>失敗理由</strong>: <code>{_format_inline_snippet(failure_reason, 200)}</code></li>")
@@ -775,6 +778,7 @@ def _format_footer(
         elapsed_s=elapsed_s,
         failed=failed,
         failure_reason=failure_reason,
+        attempts=attempts,
     )
 
 

@@ -586,7 +586,10 @@ def main():
     assert len(seen24) == 4
     assert_details_footer(mod, footer24, "置換:無し / 校閲:4件修正(")
     assert "<strong>箇所 4/4</strong> (4回目・修正済)" in footer24
-    assert mod._MAX_REVIEW_ATTEMPTS == 10
+    assert mod._MAX_REVIEW_ATTEMPTS == 50
+    many_recs = [{"part": i, "total": 35, "attempt": 1, "before": f"a{i}", "after": f"b{i}", "changed": True, "error": ""} for i in range(1, 36)]
+    many_footer = mod._format_footer(0, llm_ran=True, chunks_reviewed=35, changed=True, elapsed_s=10, review_records=many_recs)
+    assert "箇所 35/35" in many_footer and "ほか" not in many_footer
 
     print("ALL 24 TESTS PASSED")
 
