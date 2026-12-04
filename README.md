@@ -115,7 +115,7 @@ Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt
   - Qwen3.8 系は低い `temperature`（`0.3` 等）で思考ループに入りやすいため、`__init__.py` の `_correct_diff()` / `_call_diff_llm_fast()` で `temperature=1.0` を指定しています。別モデル（DeepSeek・GLM・Gemma 等）へ移植する場合は、そのモデルの推奨温度に合わせてください。
   - 校閲の厳しさや修正ルールを変えたい場合は、`__init__.py` の `_CORRECTION_DIFF_SYSTEM`（校閲 AI への指示文）と `replace-words.json`（0 秒で機械置換する単語辞書）を調整してください。
 
-#### 5. Hermes の裏方処理で「日本語校閲」カードが単独で出るとき
+#### 5. 将来の Hermes アップデートで裏方処理に「日本語校閲」カードが単独で出たとき（v0.23.6 では対応済み）
 - **起きやすい症状**：返答が終わった数秒後に、返答本文がないのに「日本語校閲」の進捗カードだけが単独で表示される。
 - **原因**：Hermes の裏方機能（`background_review` 等）が親チャットと同じ `platform`・`session_id` を引き継いで動くため、裏方ターンと判別できないと通常回答として校閲＆進捗表示をしてしまいます。
 - **見る場所と直し方**：`__init__.py` の **`_detect_internal_origin()`** で裏方スレッドやフォークを判定しています。将来の Hermes アップデートで裏方スレッド名や判定 API が変わった場合は、この関数へ条件を追加してください。
