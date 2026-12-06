@@ -119,9 +119,10 @@ _CORRECTION_DIFF_SYSTEM = (
     "修正対象: "
     "(1) 中国語・韓国語・ロシア語などの外国語文字・語句の混入（日本の漢字で書ける中国語熟語を含む。例：安全漏洞→セキュリティ脆弱性、升级方案→アップグレード計画）。"
     "(2) 日本語の文章中に誤って混ざった不自然な英単語（例：お budgets のご要望→ご予算のご要望、suchようなこと→同様の事象、isolatedなへの対策→独立環境への対策、corrected 版→修正版）。"
-    "(3) 意味の通らない当て字・不自然な省略熟語や翻訳調（例：出力形→出力形式、返却形→返却形式、発番→バージョン番号）。"
+    "(3) 誤字・脱字・動詞の活用ミス（例：効かに→効率的に、終わりた→終わった）や、意味の通らない当て字・不自然な省略熟語や翻訳調（例：出力形→出力形式、返却形→返却形式、発番→バージョン番号）。"
     "(4) 本文末尾などに混入した生成途中の自己訂正メモ（「※作成中に気づいた点…」等）は不要な場合 after を空文字にして削除し、本文側を正しく修正してください。"
-    "維持すべきもの: 自然な日本語、文の意味・否定・条件・順序・段落・Markdown、および正当な技術用語・製品名・略語（API, JSON, Python, Basalt 等）。"
+    "hints に挙がった要注意語・候補は必ず本文中で文脈を確認し、中国語由来の不自然な表現であれば自然な日本語へ修正してください（日本語として文脈に合う場合のみ維持）。"
+    "維持すべきもの: 自然な日本語、文の意味・否定・条件・順序・段落・Markdown（**太字**などの強調記号は片側だけ消したり崩したりせずそのまま維持）、および正当な技術用語・製品名・略語（API, JSON, Python, Basalt 等）。"
     "__JP_KEEP_で始まる保護記号は変更・削除・順序変更せず完全に維持してください。"
     '出力は必ずeditsというキーだけを持つJSONオブジェクト {"edits":[{"before":"修正前の文節","after":"修正後の文節"},...]} にしてください。'
     "修正箇所がなければ {\"edits\":[]} を返してください。"
@@ -427,10 +428,54 @@ def parse_diff_edits(raw: str) -> list[tuple[str, str]]:
     return edits
 
 
+_MD_LINE_PREFIX_RE = re.compile(r"^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+\.[ \t]+)")
+
+
+def _breaks_markdown_structure(text: str, before: str, after: str) -> bool:
+    """True when replacing ``before`` with ``after`` would corrupt Markdown syntax on the affected line.
+
+    Guards:
+    - Paired inline delimiters (``**``, ``~~``): never turn an even count on a line into an odd count.
+    - Markdown table rows (lines starting with ``|``): never change the number of ``|`` separators.
+    - Markdown links: never drop or alter ``](`` link boundaries.
+    - Block prefixes (headings ``# ``, lists ``- ``/``1. ``, blockquotes ``> ``): never strip an existing prefix.
+    """
+    if not after:
+        return False
+    if "](" in before and before.count("](") != after.count("]("):
+        return True
+    pos = text.find(before)
+    if pos < 0:
+        return False
+    line_start = text.rfind("\n", 0, pos) + 1
+    line_end = text.find("\n", pos + len(before))
+    if line_end < 0:
+        line_end = len(text)
+    line = text[line_start:line_end]
+    after_line = line.replace(before, after, 1)
+
+    for marker in ("**", "~~"):
+        if marker in before or marker in after:
+            if line.count(marker) % 2 == 0 and after_line.count(marker) % 2 != 0:
+                return True
+
+    stripped_line = line.lstrip(" \t")
+    if stripped_line.startswith("|") and line.count("|") != after_line.count("|"):
+        return True
+
+    if "\n" not in before and "\n" not in after:
+        m_before = _MD_LINE_PREFIX_RE.match(line)
+        if m_before and not after_line.startswith(m_before.group(0)):
+            return True
+
+    return False
+
+
 def _apply_diff_edits(text: str, edits: list[tuple[str, str]]) -> tuple[str, list[tuple[str, str]]]:
     cur = text
     applied: list[tuple[str, str]] = []
     had_deletion = False
+    skipped_md_guard = False
     for before, after in edits:
         matched_before: Optional[str] = None
         matched_after = after
@@ -452,6 +497,9 @@ def _apply_diff_edits(text: str, edits: list[tuple[str, str]]) -> tuple[str, lis
                     matched_after = a_unesc.strip() if a_unesc else ""
         if matched_before is None:
             continue
+        if _breaks_markdown_structure(cur, matched_before, matched_after):
+            skipped_md_guard = True
+            continue
         if len(matched_before) >= 4 and matched_after != "":
             occurrences = cur.count(matched_before)
             cur = cur.replace(matched_before, matched_after)
@@ -462,7 +510,7 @@ def _apply_diff_edits(text: str, edits: list[tuple[str, str]]) -> tuple[str, lis
             applied.append((matched_before, matched_after))
         if matched_after == "":
             had_deletion = True
-    if edits and not applied:
+    if edits and not applied and not skipped_md_guard:
         raise ValueError("edit target not found")
     if had_deletion:
         cur = re.sub(r"\n{3,}", "\n\n", cur).strip()
@@ -969,6 +1017,9 @@ def _find_word_spans(seg: str, words: list[str]) -> list[tuple[int, int]]:
                 start = idx + 1
                 continue
             if w in ("出力形", "返却形") and seg[idx + wlen : idx + wlen + 1] == "式":
+                start = idx + 1
+                continue
+            if w == "請求" and seg[idx + wlen : idx + wlen + 1] == "書":
                 start = idx + 1
                 continue
             spans.append((idx, idx + wlen))

@@ -44,6 +44,7 @@ WORDS: list[tuple[str, str]] = [
     ("结果", "結果"), ("检查", "確認"), ("输出格式", "出力形式"),
     ("程序", "プログラム"), ("日志", "ログ"), ("信息", "情報"),
     ("内存", "メモリ"), ("接口", "インターフェース"), ("字符串", "文字列"),
+    ("請求数", "リクエスト数"),
 ]
 
 EXTRA = ("气", "决", "坏")
@@ -53,6 +54,7 @@ MAP: dict[str, str] = {
     "程序": "手順", "日志": "作業記録", "英文": "英語の文", "函数": "関数", "部署": "担当範囲",
     "界面": "画面", "提示": "示す事", "文件": "文書", "打算": "目論見",
     "出力形": "出力形式", "返却形": "返却形式", "発番": "バージョン番号や連番",
+    "請求": "リクエスト",
 }
 
 ENGLISH_MIX_RE = re.compile(r"(?<![A-Za-z0-9_])[a-z]{4,}(?:な|的)")
@@ -157,6 +159,8 @@ def replace_known_words(text: str) -> dict[str, Any]:
 def contains_word(text: str, word: str) -> bool:
     if word == "丈夫":
         return word in text.replace("大丈夫", "")
+    if word == "請求":
+        return word in text.replace("請求書", "")
     return word in text
 
 

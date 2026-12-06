@@ -750,7 +750,73 @@ def main():
             else:
                 sys.modules[k] = v
 
-    print("ALL 30 TESTS PASSED")
+    # Case 31: _apply_diff_edits blocks edits that break balanced Markdown **bold** pairs while allowing valid fixes
+    src31 = (
+        "複数のリクエストを効かにさばく方式です。\n"
+        "- **静的**: **全リクエストが終わるまで**次のバッチを開始できない。途中で生成が終わりたリクエストがある。"
+    )
+    patched31, applied31 = mod._apply_diff_edits(
+        src31,
+        [
+            ("リクエストを効かにさばく", "リクエストを効率的にさばく"),
+            ("終わるまで**次のバッチを開始できない", "終わるまで次のバッチを開始できない"),
+            ("生成が終わりたリクエスト", "生成が終わったリクエスト"),
+        ],
+    )
+    assert "効率的にさばく" in patched31, patched31
+    assert "生成が終わったリクエスト" in patched31, patched31
+    assert "**全リクエストが終わるまで**次のバッチを開始できない" in patched31, patched31
+    assert len(applied31) == 2, applied31
+    # Standalone edit that would break balanced bold is skipped cleanly without raising ValueError
+    patched31_only, applied31_only = mod._apply_diff_edits(
+        "**全リクエストが終わるまで**次のバッチを開始できない。",
+        [("終わるまで**次のバッチ", "終わるまで次のバッチ")],
+    )
+    assert patched31_only == "**全リクエストが終わるまで**次のバッチを開始できない。" and applied31_only == []
+    # Fixing an ALREADY broken odd ** count (odd -> even) is still allowed
+    patched31_fix, applied31_fix = mod._apply_diff_edits(
+        "**全リクエストが終わるまで次のバッチを開始できない。",
+        [("**全リクエストが終わるまで", "**全リクエストが終わるまで**")],
+    )
+    assert patched31_fix == "**全リクエストが終わるまで**次のバッチを開始できない。" and len(applied31_fix) == 1
+
+    # Case 32: _apply_diff_edits protects full Markdown structure (~~strike~~, table |, links ](, headings/lists)
+    md32 = (
+        "## 静态の見出し\n"
+        "| 項目 | 静态バッチング |\n"
+        "- ~~古い記述~~ を確認\n"
+        "[公式リンク](__JP_KEEP_0__)\n"
+    )
+    patched32, applied32 = mod._apply_diff_edits(
+        md32,
+        [
+            ("## 静态の見出し", "静的な見出し"),           # blocked: strips heading ##
+            ("静态バッチング |", "静的バッチング"),         # blocked: drops table |
+            ("古い記述~~ を確認", "古い記述を確認"),        # blocked: breaks ~~ pair
+            ("公式リンク](__JP_KEEP_0__)", "公式リンク"),  # blocked: drops ](
+            ("静态バッチング", "静的バッチング"),           # allowed: preserves table |
+        ],
+    )
+    assert "## 静态の見出し" in patched32, patched32
+    assert "| 項目 | 静的バッチング |" in patched32, patched32
+    assert "- ~~古い記述~~ を確認" in patched32, patched32
+    assert "[公式リンク](__JP_KEEP_0__)" in patched32, patched32
+    assert len(applied32) == 1, applied32
+
+    # Case 33: 請求数 -> リクエスト数 deterministic replacement, 請求 in MAP hints (with 請求書 excluded)
+    res33_det = mod.gate_text(make_ctx(no_edits), "バッチ内の請求数を見ます。")
+    assert res33_det is not None and res33_det.startswith("バッチ内のリクエスト数を見ます。\n\n"), res33_det
+    seen33 = []
+    res33_hint = mod.gate_text(make_ctx(lambda t, h: (seen33.append(h) or [{"before": "API請求を送ります", "after": "APIリクエストを送ります"}])), "API請求を送ります。")
+    assert res33_hint is not None and res33_hint.startswith("APIリクエストを送ります。\n\n"), res33_hint
+    assert "請求 → リクエスト" in seen33[0], seen33
+    seen33_inv = []
+    res33_inv = mod.gate_text(make_ctx(lambda t, h: (seen33_inv.append(h) or [])), "請求書を発行しました。")
+    assert res33_inv is not None and res33_inv.startswith("請求書を発行しました。\n\n"), res33_inv
+    assert seen33_inv == [""], f"請求書 should NOT trigger 請求 hint: {seen33_inv}"
+    assert mod._highlight_unconverted("請求書を発行しました。") == "請求書を発行しました。"
+
+    print("ALL 33 TESTS PASSED")
 
 
 if __name__ == "__main__":
