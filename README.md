@@ -54,9 +54,9 @@ Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt
 3. **最終回答は「直す場所だけ」を 1 回で修正（コード内は完全保護）**
    - **コードブロック（` ```...``` `）・インラインコード（`` `config.toml` `` や `` `file_path` `` 等）・コマンド・URL・ファイルパスの中は、プログラムやコマンドが壊れないよう意図的に一切書き換えません**（コード内の文字列やコメントに外国語や英語が含まれていてもそのまま維持されます）。
    - その一方で、コードの外側の日本語本文に紛れた不自然な英語（`budgets`、`such` 等）や外国語、勝手な言い訳メモはそのまま見つけて直します。
-   - 本文を丸ごと書き直させるのではなく、**「修正する箇所の前後だけ」** を AI に返してもらい、Python が一瞬で差し替えます（問題なければ数トークンで即終了）。
-   - 校閲時だけ **途中メモ（`<think>`）の書き出しを省いた即答モード ＋ `json_schema` 構造化出力**（`temperature=1.0`）を使うことで、長考タイムアウトや形式崩れを防ぎつつ数秒で高精度にチェックします。
-   - 一部の修正抜粋が一致しなかった場合も、一致した修正はすべて生かし、残った箇所だけを段階的に引き継いで **最大 50 回** まで再校閲します（サーバー障害等で進捗ゼロの失敗が 2 回続いた場合や、それでも外国語文字が残った場合だけ未修正の文字を赤字で目立たせてお知らせします）。
+   - 本文を丸ごと書き直させるのではなく、**「修正する箇所の前後（助詞・名詞を含む短い文節）だけ」** を AI に返してもらい、Python が一瞬で差し替えます（問題なければ数トークンで即終了。4文字以上の同一文節は全箇所へ 0 ms 一括適用）。
+   - 校閲時だけ **途中メモ（`<think>`）の書き出しを省いた即答モード ＋ `json_schema` 構造化出力**（`temperature=1.0`・出力上限引き上げ・600秒タイムアウト）をストリーミング実行し、長文の途中打ち切りを防ぎつつ **5 秒ごとの文書文字位置％** をリアルタイム表示します。
+   - 一部の修正抜粋が一致しなかった場合や修正漏れが残った場合も、一致した修正はすべて生かし、**2 周目以降は残存箇所の該当行（＋前後 1 行）だけを局所抽出**して「`修正漏れを修正中`」として高速回収します（最大 50 回まで段階的に継続。進捗ゼロの失敗が 2 回続いた場合や外国語文字が残った場合だけ未修正箇所を赤字表示）。
    - もっと超長文で 50 回でも足りない場合は、`__init__.py` 先頭付近の `_MAX_REVIEW_ATTEMPTS = 50` の数字を増やせば上限を引き上げられます（進捗ゼロ時の自動停止回数はすぐ下の `_MAX_NO_PROGRESS_ATTEMPTS = 2` で調整できます）。
 4. **普段は 1 行、直したときだけクリックで詳細を開けるスッキリ表示**
    - 問題がなかったときは、邪魔にならない 1 行表示だけです：
@@ -82,7 +82,7 @@ Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt
 
 ## 対象環境
 
-- **Hermes Agent（v0.23.6） ＋ Basalt（v0.6.2） ＋ Qwen3.8-Flash-Next 等の中国系モデル専用**です。
+- **Hermes Agent（v0.23.6） ＋ Basalt（v0.6.2 / v0.7.0） ＋ Qwen3.8-Flash-Next 等の中国系モデル専用**です。
 - 他の推論サーバー（llama.cpp / vLLM / LM Studio / Ollama 等）やクラウド API での動作はサポート対象外です。MIT ライセンスですので、別環境へ対応させたい場合はご自由に Fork・改変してください。
 
 ### 他環境向けに Fork・移植する際の注意点ガイド
@@ -134,7 +134,7 @@ Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt
 #### 3. サーバーの同時実行スロット数は「2 以上」にする
 - **起きやすい症状**：校閲自体は数秒で終わるのに、次のターンでメイン会話の読み込みが毎回最初からやり直しになり、極端に遅くなる。
 - **原因**：校閲はメイン会話とは別の LLM リクエストとして飛ぶため、推論サーバーが 1 スロット（`parallel: 1`）しかないと、校閲のたびにメイン会話の記憶（KV キャッシュ）が追い出されてしまいます。
-- **直し方**：移植先でも同時処理スロットを **2 以上** にしてください（例：Basalt の `"parallel": 2`、llama.cpp の `-np 2` など）。
+- **直し方**：移植先でも同時処理スロットを **2 以上** にしてください（例：Basalt v0.6.2 の `"parallel": 2`、llama.cpp の `-np 2` など。Basalt v0.7.0 以降は動的スロット化されたため `"parallel"` は不要で、必要に応じて `engine.conversation-cache-mib` を設定します）。
 
 #### 4. モデルごとの `temperature` と校閲ルールを調整する
 - **起きやすい症状**：同じ表現を延々と繰り返すループに入る、または意図しない言い換えが増える。
@@ -183,12 +183,12 @@ Step 1 で入ったフォルダの中の `apply_patch.py` を、Basalt のフォ
 実行前に元のファイルは自動で `.bak` としてバックアップされるため、あとからいつでも元に戻せます。
 
 ```powershell
-# Windows (PowerShell) の例
+# Windows (PowerShell) の例（Basalt v0.6.2 / v0.7.0 両対応）
 # 1. まずは事前チェック（ファイルは変更されません）
-python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64" --check
+python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.7.0-windows-x64" --check
 
 # 2. 問題なければ適用
-python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64"
+python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.7.0-windows-x64"
 ```
 
 > ※macOS / Linux では `~/.hermes/plugins/jp-normalizer-for-chinese-model/basalt-thinking-prefix/apply_patch.py` を指定してください。手動で `git clone` したフォルダから直接実行することもできます。
@@ -204,7 +204,7 @@ python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-
 }
 ```
 
-> **ちょっとしたコツ**: `"parallel": 2` 以上にしておくと、校閲を別の枠で処理してくれるため、メイン会話の記憶（KV キャッシュ）が消えずに済み、次の返答も速いまま保てます。
+> **ちょっとしたコツ**: Basalt v0.6.2 では `"parallel": 2` 以上にしておくと、校閲を別の枠で処理してくれるためメイン会話の記憶（KV キャッシュ）が消えずに済みます。Basalt v0.7.0 以降では `"parallel"` は不要（動的スロット）なので削除し、RAM に余裕があれば `engine.conversation-cache-mib` の設定をおすすめします。
 
 最後に **Basalt** と **Hermes（または Hermes Desktop）** を再起動すれば導入完了です！
 
@@ -262,7 +262,7 @@ jp-normalizer-for-chinese-model/
 │   ├── apply_patch.py                    # 自動適用・チェック・復元ツール
 │   └── basalt_config.example.json        # Basalt 設定ファイルの記入例
 ├── tests/
-│   ├── test_jp_normalizer.py             # プラグインの単体テスト（24ケース）
+│   ├── test_jp_normalizer.py             # プラグインの単体テスト（30ケース）
 │   └── test_basalt_thinking_prefix.py    # Basalt パッチ適用ツールのテスト
 ├── README.md
 ├── LICENSE

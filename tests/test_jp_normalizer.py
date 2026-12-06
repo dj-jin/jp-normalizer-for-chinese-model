@@ -299,7 +299,7 @@ def main():
     assert mw_res["request"]["messages"][2]["reasoning_content"] == "The user said please."
     assert mw_cb(request=mw_res["request"]) is None
 
-    # Case 14: 1-shot full-text diff parameters (temperature=1.0, timeout=45.0) & fallback progress notifications
+    # Case 14: 1-shot full-text diff parameters (temperature=1.0, timeout=600.0) & fallback progress notifications
     class RecordingHandle:
         def __init__(self, msg_id, events):
             self.ok = True
@@ -347,8 +347,8 @@ def main():
     assert clean_mid in body14 and "まだ課題が残っています。" in body14 and "ここにも課題があります。" in body14
     assert len(pctx_multi.llm_calls) == 1
     assert pctx_multi.llm_calls[0]["temperature"] == 1.0
-    assert pctx_multi.llm_calls[0]["timeout"] == 45.0
-    assert pctx_multi.llm_calls[0]["max_tokens"] <= 4096
+    assert pctx_multi.llm_calls[0]["timeout"] == 600.0
+    assert pctx_multi.llm_calls[0]["max_tokens"] is None
     assert pctx_multi.events[0][0] == "post" and "全文確認" in pctx_multi.events[0][2]
     assert pctx_multi.events[-1][0] == "edit" and "2箇所修正" in pctx_multi.events[-1][2]
     assert "<strong>箇所 1/2</strong>" in footer14 and "<strong>箇所 2/2</strong>" in footer14
@@ -374,10 +374,12 @@ def main():
         assert len(pctx_live.llm_calls) == 1
         assert pctx_live.events == []
         ev_types = [e[1] for e in emitted]
-        assert ev_types == ["tool.start", "tool.progress", "tool.complete"], ev_types
+        assert ev_types[0] == "tool.start" and ev_types[-1] == "tool.complete", ev_types
+        assert "tool.progress" in ev_types, ev_types
         assert emitted[0][2]["name"] == "日本語校閲"
-        assert emitted[1][2]["message"] == "全文校閲中 (1回目)"
-        assert emitted[2][2]["is_error"] is False and "2箇所修正" in emitted[2][2]["result"]
+        assert "全文校閲中 (1回目" in emitted[1][2]["message"]
+        assert emitted[-2][1] == "tool.progress" and emitted[-2][2]["percent"] == 100
+        assert emitted[-1][2]["is_error"] is False and "2箇所修正" in emitted[-1][2]["result"]
     finally:
         mod._publish_session_event = orig_pub
 
@@ -591,7 +593,164 @@ def main():
     many_footer = mod._format_footer(0, llm_ran=True, chunks_reviewed=35, changed=True, elapsed_s=10, review_records=many_recs)
     assert "箇所 35/35" in many_footer and "ほか" not in many_footer
 
-    print("ALL 24 TESTS PASSED")
+    # Case 25: max_tokens=None (follow server context), timeout=600.0, tick=5.0s, and _JsonEditStreamCounter handles chunked JSON & escapes
+    assert mod._DIFF_MAX_TOKENS is None
+    assert mod._DIFF_TIMEOUT_SECONDS == 600.0
+    assert mod._PROGRESS_TICK_SECONDS == 5.0
+    assert pctx_multi.llm_calls[0]["max_tokens"] is None
+    counter = mod._JsonEditStreamCounter()
+    sample_json = '{"edits":[{"before":"a { } \\"b\\"","after":"c"},{"before":"d","after":"e"},{"before":"f","after":""}]}'
+    for ch in sample_json:
+        counter.feed(ch)
+    assert counter.completed_edits == 3, counter.completed_edits
+    assert counter.chars == len(sample_json), counter.chars
+
+    # Case 26: _ReviewProgress periodic ticker emits document-character percentage updates (0 -> 25 -> 75 -> 99 -> 100) and stops on finish()
+    import time as _time
+    emitted26 = []
+    orig_pub26 = mod._publish_session_event
+    try:
+        mod._publish_session_event = lambda sid, etype, payload: (emitted26.append((sid, etype, dict(payload))) or True)
+        prog26 = mod._ReviewProgress(make_ctx(no_llm), "local-prog-test", initial_targets=200, tick_seconds=0.03)
+        prog26.report(title="日本語を全文校閲しています", chars=10000, attempt=1, started_at=_time.monotonic())
+        prog26.on_stream_progress(50, 1200, char_pos=2500)
+        _time.sleep(0.06)
+        prog26.on_stream_progress(150, 3600, char_pos=7500)
+        _time.sleep(0.06)
+        prog26.on_stream_progress(200, 4800, char_pos=10000)
+        _time.sleep(0.06)
+        prog26.finish("日本語の校閲が完了しました · 200箇所修正(1秒)", failed=False)
+        count_after_finish = len(emitted26)
+        _time.sleep(0.08)
+        assert len(emitted26) == count_after_finish, "Ticker emitted after finish()!"
+        percents = [p["percent"] for _, et, p in emitted26 if et == "tool.progress"]
+        msgs26 = [p["message"] for _, et, p in emitted26 if et == "tool.progress"]
+        assert percents[0] == 0, percents
+        assert any(pct == 25 for pct in percents), percents
+        assert any(pct == 75 for pct in percents), percents
+        assert any(pct == 99 for pct in percents), percents
+        assert percents[-1] == 100, percents
+        assert any("2,500/10,000文字" in m for m in msgs26), msgs26
+        assert emitted26[-1][1] == "tool.complete", emitted26[-1]
+        # Also verify missed_followup=True vs False phase labels
+        emitted26b = []
+        mod._publish_session_event = lambda sid, etype, payload: (emitted26b.append((sid, etype, dict(payload))) or True)
+        prog_m = mod._ReviewProgress(make_ctx(no_llm), "local-prog-miss", initial_targets=10, tick_seconds=5.0)
+        prog_m.set_remaining_targets(2)
+        prog_m.report(title="修正漏れを修正しています", chars=1000, attempt=2, started_at=_time.monotonic(), missed_followup=True)
+        prog_m.report(title="日本語を再校閲しています", chars=1000, attempt=3, started_at=_time.monotonic(), missed_followup=False)
+        prog_m.finish("完了", failed=False)
+        prog_msgs = [p["message"] for _, et, p in emitted26b if et == "tool.progress"]
+        assert any("修正漏れを修正中 (残り2件" in m for m in prog_msgs), prog_msgs
+        assert any("再校閲中 (3回目" in m for m in prog_msgs), prog_msgs
+    finally:
+        mod._publish_session_event = orig_pub26
+
+    # Case 27: Full-text diff mode sends unannotated text (no pointer tags) with raised JSON limit & timeout, and tracks last_before
+    seen_payloads27 = []
+    orig_fast27 = mod._call_diff_llm_fast
+    try:
+        def _capture_fast27(ctx, msgs, *, max_tokens, timeout, on_stream_progress=None, source_text=""):
+            seen_payloads27.append((msgs, max_tokens, timeout, source_text))
+            return '{"edits":[{"before":"安全漏洞の観点","after":"セキュリティ脆弱性の観点"},{"before":"isolatedなへの対策","after":"独立した設定への対策"}]}'
+
+        mod._call_diff_llm_fast = _capture_fast27
+        src27 = "001. 点検では、安全漏洞の観点。002. isolatedなへの対策。"
+        res27 = mod.gate_text(make_ctx(no_llm), src27)
+        assert res27 is not None and res27.startswith("001. 点検では、セキュリティ脆弱性の観点。002. 独立した設定への対策。\n\n"), res27
+        assert len(seen_payloads27) == 1
+        msgs27, mt27, to27, st27 = seen_payloads27[0]
+        assert mt27 is None and to27 == 600.0
+        assert "《#" not in msgs27[1]["content"] and st27 == src27
+        assert not hasattr(mod, "_extract_pointer_spans")
+        counter27 = mod._JsonEditStreamCounter()
+        counter27.feed('{"edits":[{"before":"安全漏洞の観点","after":"セキュリティ脆弱性の観点"}]}')
+        assert counter27.completed_edits == 1 and counter27.last_before == "安全漏洞の観点", counter27.last_before
+    finally:
+        mod._call_diff_llm_fast = orig_fast27
+
+    # Case 28: _apply_diff_edits bulk-replaces phrases >= 4 chars (non-empty) and keeps single-replace for < 4 chars or deletions
+    src28 = "1. 安全漏洞の観点を確認。発番も確認。\n2. 安全漏洞の観点を再確認。発番も再確認。\n※メモ\n※メモ"
+    patched28, applied28 = mod._apply_diff_edits(
+        src28,
+        [
+            ("安全漏洞の観点", "セキュリティ脆弱性の観点"),
+            ("発番", "バージョン番号"),
+            ("※メモ", ""),
+        ],
+    )
+    assert patched28.count("セキュリティ脆弱性の観点") == 2, patched28
+    assert patched28.count("バージョン番号") == 1 and patched28.count("発番") == 1, patched28
+    assert patched28.count("※メモ") == 1, patched28
+    assert len(applied28) == 4, applied28
+
+    # Case 29: Pass 2 (missed_followup) sends only local excerpt (±1 context line) instead of full document
+    lines29 = [f"{i:02d}. これは問題のない自然な日本語の検証レポート行です。" for i in range(1, 21)]
+    lines29[0] = "01. 还是有问题の観点を確認しました。"
+    lines29[18] = "19. 响应时间の懸念を確認しました。"
+    src29 = "\n".join(lines29)
+    seen29 = []
+
+    def pass1_then_local_pass2(text, hints):
+        seen29.append(text)
+        if len(seen29) == 1:
+            return [{"before": "还是有问题の観点", "after": "残存課題の観点"}]
+        return [{"before": "响应时间の懸念", "after": "応答時間の懸念"}]
+
+    res29 = mod.gate_text(make_ctx(pass1_then_local_pass2), src29)
+    assert res29 is not None
+    body29, footer29 = res29.rsplit("\n\n", 1)
+    assert "01. 残存課題の観点を確認しました。" in body29
+    assert "19. 応答時間の懸念を確認しました。" in body29
+    assert len(seen29) == 2
+    assert len(seen29[1]) < len(seen29[0]) * 0.4, f"Pass 2 should send local excerpt, got {len(seen29[1])} vs {len(seen29[0])}"
+    assert "18. " in seen29[1] and "19. " in seen29[1] and "20. " in seen29[1] and "05. " not in seen29[1], seen29[1]
+    assert_details_footer(mod, footer29, "校閲:2件修正(")
+
+    # Case 30: _call_diff_llm_fast sends max_tokens=0 (safe on Basalt v0.6.2/v0.7.0 even without fit-max-tokens) and falls back cleanly
+    class PluginLlm:
+        _sync_caller = None
+
+    seen_ebs30 = []
+    orig_agent_mod = sys.modules.get("agent")
+    orig_aux_mod = sys.modules.get("agent.auxiliary_client")
+    orig_pllm_mod = sys.modules.get("agent.plugin_llm")
+    try:
+        fake_agent = types.ModuleType("agent")
+        fake_aux = types.ModuleType("agent.auxiliary_client")
+        fake_pllm = types.ModuleType("agent.plugin_llm")
+        fake_aux._read_main_provider = lambda: "custom"
+
+        def _fake_call_llm(**kwargs):
+            eb = kwargs.get("extra_body") or {}
+            seen_ebs30.append(dict(eb))
+            if eb.get("max_tokens") == 0 and len(seen_ebs30) == 1:
+                raise RuntimeError("server rejected max_tokens=0")
+            return iter([{"choices": [{"delta": {"content": '{"edits":[]}'}}]}])
+
+        fake_aux.call_llm = _fake_call_llm
+        fake_pllm._extract_text = lambda r: r
+        sys.modules["agent"] = fake_agent
+        sys.modules["agent.auxiliary_client"] = fake_aux
+        sys.modules["agent.plugin_llm"] = fake_pllm
+        out30 = mod._call_diff_llm_fast(
+            types.SimpleNamespace(llm=PluginLlm()),
+            [{"role": "user", "content": "{}"}],
+            max_tokens=mod._DIFF_MAX_TOKENS,
+            timeout=mod._DIFF_TIMEOUT_SECONDS,
+        )
+        assert out30 == '{"edits":[]}', out30
+        assert len(seen_ebs30) == 2
+        assert seen_ebs30[0].get("max_tokens") == 0, seen_ebs30[0]
+        assert "max_tokens" not in seen_ebs30[1], seen_ebs30[1]
+    finally:
+        for k, v in (("agent", orig_agent_mod), ("agent.auxiliary_client", orig_aux_mod), ("agent.plugin_llm", orig_pllm_mod)):
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+    print("ALL 30 TESTS PASSED")
 
 
 if __name__ == "__main__":

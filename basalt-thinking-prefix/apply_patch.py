@@ -1,9 +1,9 @@
-"""Basalt (v0.6.2 確認済み) へ `--thinking-prefix` / `thinking-prefix` を追加するパッチ適用ツール。
+"""Basalt (v0.6.2 / v0.7.0 確認済み) へ `--thinking-prefix` / `thinking-prefix` を追加するパッチ適用ツール。
 
 使い方:
-  適用:     python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.6.2-windows-x64"
-  確認のみ: python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.6.2-windows-x64" --check
-  元に戻す: python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.6.2-windows-x64" --revert
+  適用:     python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.7.0-windows-x64"
+  確認のみ: python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.7.0-windows-x64" --check
+  元に戻す: python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.7.0-windows-x64" --revert
 
 特徴:
 - Python 標準ライブラリのみで動作
@@ -18,7 +18,8 @@ import shutil
 import sys
 from pathlib import Path
 
-Hunks = list[tuple[str, str, str]]
+Anchor = str | tuple[str, ...]
+Hunks = list[tuple[str, Anchor, str]]
 
 PATCH_SPEC: dict[str, Hunks] = {
     "serve/config.py": [
@@ -110,9 +111,13 @@ PATCH_SPEC: dict[str, Hunks] = {
         ),
         (
             "_prepare_text で <think>\\n の直後に thinking_prefix を付与",
-            "        text, plain = self.render_text(messages, tools, kwargs)\n"
-            "        thinking = kwargs.get(\"enable_thinking\", True) is not False\n"
-            "        tail = (self.dialect.nothink_lead + force) if (force and not thinking) else \"\"\n",
+            (
+                "        text, plain = self.render_text(messages, tools, kwargs)\n"
+                "        tail = self.dialect.nothink_lead + force if force and kwargs.get(\"enable_thinking\", True) is False else \"\"\n",
+                "        text, plain = self.render_text(messages, tools, kwargs)\n"
+                "        thinking = kwargs.get(\"enable_thinking\", True) is not False\n"
+                "        tail = (self.dialect.nothink_lead + force) if (force and not thinking) else \"\"\n",
+            ),
             "        text, plain = self.render_text(messages, tools, kwargs)\n"
             "        thinking = kwargs.get(\"enable_thinking\", True) is not False\n"
             "        if force and not thinking:\n"
@@ -142,14 +147,12 @@ PATCH_SPEC: dict[str, Hunks] = {
         (
             "run() で付与した thinking_prefix を reasoning_content としてストリーム先頭へ送出",
             "        if forced_now:                                  # the parser reads it as if the model had written it\n"
-            "            opening, force = parser.feed(opening_text), None\n"
-            "        tail = \"\"                                       # the last characters written (the newlines before a call)\n",
+            "            opening, force = parser.feed(opening_text), None\n",
             "        if forced_now:                                  # the parser reads it as if the model had written it\n"
             "            opening, force = parser.feed(opening_text), None\n"
             "        think_prefix = getattr(self._applied_thinking_prefix, \"text\", \"\") or \"\"\n"
             "        self._applied_thinking_prefix.text = \"\"\n"
-            "        think_opening = parser.feed(think_prefix) if (think_prefix and thinking) else []\n"
-            "        tail = \"\"                                       # the last characters written (the newlines before a call)\n",
+            "        think_opening = parser.feed(think_prefix) if (think_prefix and thinking) else []\n",
         ),
         (
             "最初のトークン生成時に think_opening イベントを出力",
@@ -185,18 +188,20 @@ def apply_to_dir(basalt_dir: Path, *, check_only: bool = False) -> tuple[bool, l
         content, eol = _normalize_nl(raw)
         file_changed = False
 
-        for desc, old, new in hunks:
+        for desc, old_spec, new in hunks:
             if new in content:
                 logs.append(f"[済] {rel}: {desc}")
                 continue
-            count = content.count(old)
-            if count != 1:
+            candidates = (old_spec,) if isinstance(old_spec, str) else old_spec
+            matched = [cand for cand in candidates if content.count(cand) == 1]
+            if len(matched) != 1:
+                counts = [content.count(cand) for cand in candidates]
                 logs.append(
-                    f"[エラー] {rel}: '{desc}' の適用箇所を一意に特定できません (一致数={count})。"
+                    f"[エラー] {rel}: '{desc}' の適用箇所を一意に特定できません (一致数={counts})。"
                     "Basalt のバージョン差異がある可能性があります。"
                 )
                 return False, logs
-            content = content.replace(old, new, 1)
+            content = content.replace(matched[0], new, 1)
             file_changed = True
             logs.append(f"[適用予定] {rel}: {desc}" if check_only else f"[適用] {rel}: {desc}")
 
