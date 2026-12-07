@@ -1,9 +1,9 @@
-"""Basalt (v0.6.2 / v0.7.0 確認済み) へ `--thinking-prefix` / `thinking-prefix` を追加するパッチ適用ツール。
+"""Basalt (v0.6.2 / v0.7.0 / v0.7.1 確認済み) へ `--thinking-prefix` / `thinking-prefix` を追加するパッチ適用ツール。
 
 使い方:
-  適用:     python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.7.0-windows-x64"
-  確認のみ: python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.7.0-windows-x64" --check
-  元に戻す: python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.7.0-windows-x64" --revert
+  適用:     python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.7.1-windows-x64"
+  確認のみ: python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.7.1-windows-x64" --check
+  元に戻す: python apply_patch.py --basalt-dir "C:\\Basalt\\basalt-v0.7.1-windows-x64" --revert
 
 特徴:
 - Python 標準ライブラリのみで動作
@@ -19,7 +19,9 @@ import sys
 from pathlib import Path
 
 Anchor = str | tuple[str, ...]
-Hunks = list[tuple[str, Anchor, str]]
+Replacement = str | tuple[str, ...]
+Hunk = tuple[str, Anchor, Replacement]
+Hunks = list[Hunk]
 
 PATCH_SPEC: dict[str, Hunks] = {
     "serve/config.py": [
@@ -71,17 +73,29 @@ PATCH_SPEC: dict[str, Hunks] = {
             "        self._applied_thinking_prefix = threading.local()  # this request's applied thinking prefix (passed from prepare to run)\n",
         ),
         (
-            "render_prompt で template 呼び出し前に thinking_prefix を除外",
-            "    def render_prompt(self, messages, tools, kwargs) -> str:\n"
-            "        \"\"\"Render the template. With `effort_end`, a non-default effort is rendered as the default up to the answer\n"
-            "        (same prefix, cache kept) and follows as a short system turn right before it.\"\"\"\n"
-            "        kwargs = self.minimal_off(kwargs)\n",
-            "    def render_prompt(self, messages, tools, kwargs) -> str:\n"
-            "        \"\"\"Render the template. With `effort_end`, a non-default effort is rendered as the default up to the answer\n"
-            "        (same prefix, cache kept) and follows as a short system turn right before it.\"\"\"\n"
-            "        if \"thinking_prefix\" in kwargs:\n"
-            "            kwargs = {k: v for k, v in kwargs.items() if k != \"thinking_prefix\"}\n"
-            "        kwargs = self.minimal_off(kwargs)\n",
+            "template 呼び出し前に thinking_prefix を除外",
+            (
+                "    def render_prompt(self, messages, tools, kwargs) -> str:\n"
+                "        \"\"\"Render the template. With `effort_end`, a non-default effort is rendered as the default up to the answer\n"
+                "        (same prefix, cache kept) and follows as a short system turn right before it.\"\"\"\n"
+                "        kwargs = self.minimal_off(kwargs)\n",
+                "    def template_args(self, kwargs) -> dict:\n"
+                "        \"\"\"The request's template kwargs as the model's template takes them.\"\"\"\n"
+                "        kwargs = self.minimal_off(kwargs)\n",
+            ),
+            (
+                "    def render_prompt(self, messages, tools, kwargs) -> str:\n"
+                "        \"\"\"Render the template. With `effort_end`, a non-default effort is rendered as the default up to the answer\n"
+                "        (same prefix, cache kept) and follows as a short system turn right before it.\"\"\"\n"
+                "        if \"thinking_prefix\" in kwargs:\n"
+                "            kwargs = {k: v for k, v in kwargs.items() if k != \"thinking_prefix\"}\n"
+                "        kwargs = self.minimal_off(kwargs)\n",
+                "    def template_args(self, kwargs) -> dict:\n"
+                "        \"\"\"The request's template kwargs as the model's template takes them.\"\"\"\n"
+                "        if \"thinking_prefix\" in kwargs:\n"
+                "            kwargs = {k: v for k, v in kwargs.items() if k != \"thinking_prefix\"}\n"
+                "        kwargs = self.minimal_off(kwargs)\n",
+            ),
         ),
         (
             "_thinking_prefix_for 追加と prepare 初期化",
@@ -117,15 +131,35 @@ PATCH_SPEC: dict[str, Hunks] = {
                 "        text, plain = self.render_text(messages, tools, kwargs)\n"
                 "        thinking = kwargs.get(\"enable_thinking\", True) is not False\n"
                 "        tail = (self.dialect.nothink_lead + force) if (force and not thinking) else \"\"\n",
+                "        text, plain, cuts = self.render_text(messages, tools, kwargs)\n"
+                "        tail = self.dialect.nothink_lead + force if force and kwargs.get(\"enable_thinking\", True) is False else \"\"\n",
             ),
-            "        text, plain = self.render_text(messages, tools, kwargs)\n"
-            "        thinking = kwargs.get(\"enable_thinking\", True) is not False\n"
-            "        if force and not thinking:\n"
-            "            tail = self.dialect.nothink_lead + force\n"
-            "        else:\n"
-            "            prefix = self._thinking_prefix_for(kwargs, text)\n"
-            "            tail = prefix\n"
-            "            self._applied_thinking_prefix.text = prefix\n",
+            (
+                "        text, plain = self.render_text(messages, tools, kwargs)\n"
+                "        thinking = kwargs.get(\"enable_thinking\", True) is not False\n"
+                "        if force and not thinking:\n"
+                "            tail = self.dialect.nothink_lead + force\n"
+                "        else:\n"
+                "            prefix = self._thinking_prefix_for(kwargs, text)\n"
+                "            tail = prefix\n"
+                "            self._applied_thinking_prefix.text = prefix\n",
+                "        text, plain = self.render_text(messages, tools, kwargs)\n"
+                "        thinking = kwargs.get(\"enable_thinking\", True) is not False\n"
+                "        if force and not thinking:\n"
+                "            tail = self.dialect.nothink_lead + force\n"
+                "        else:\n"
+                "            prefix = self._thinking_prefix_for(kwargs, text)\n"
+                "            tail = prefix\n"
+                "            self._applied_thinking_prefix.text = prefix\n",
+                "        text, plain, cuts = self.render_text(messages, tools, kwargs)\n"
+                "        thinking = kwargs.get(\"enable_thinking\", True) is not False\n"
+                "        if force and not thinking:\n"
+                "            tail = self.dialect.nothink_lead + force\n"
+                "        else:\n"
+                "            prefix = self._thinking_prefix_for(kwargs, text)\n"
+                "            tail = prefix\n"
+                "            self._applied_thinking_prefix.text = prefix\n",
+            ),
         ),
         (
             "_prepare (ids 経路) で <think>\\n の直後に thinking_prefix を付与",
@@ -146,13 +180,24 @@ PATCH_SPEC: dict[str, Hunks] = {
         ),
         (
             "run() で付与した thinking_prefix を reasoning_content としてストリーム先頭へ送出",
-            "        if forced_now:                                  # the parser reads it as if the model had written it\n"
-            "            opening, force = parser.feed(opening_text), None\n",
-            "        if forced_now:                                  # the parser reads it as if the model had written it\n"
-            "            opening, force = parser.feed(opening_text), None\n"
-            "        think_prefix = getattr(self._applied_thinking_prefix, \"text\", \"\") or \"\"\n"
-            "        self._applied_thinking_prefix.text = \"\"\n"
-            "        think_opening = parser.feed(think_prefix) if (think_prefix and thinking) else []\n",
+            (
+                "        if forced_now:                                  # the parser reads it as if the model had written it\n"
+                "            opening, force = parser.feed(opening_text), None\n",
+                "        if forced_now:                                  # the parser reads it as if the model had written it\n"
+                "            opening, force = parser.feed(self.as_written(opening_text)), None\n",
+            ),
+            (
+                "        if forced_now:                                  # the parser reads it as if the model had written it\n"
+                "            opening, force = parser.feed(opening_text), None\n"
+                "        think_prefix = getattr(self._applied_thinking_prefix, \"text\", \"\") or \"\"\n"
+                "        self._applied_thinking_prefix.text = \"\"\n"
+                "        think_opening = parser.feed(think_prefix) if (think_prefix and thinking) else []\n",
+                "        if forced_now:                                  # the parser reads it as if the model had written it\n"
+                "            opening, force = parser.feed(self.as_written(opening_text)), None\n"
+                "        think_prefix = getattr(self._applied_thinking_prefix, \"text\", \"\") or \"\"\n"
+                "        self._applied_thinking_prefix.text = \"\"\n"
+                "        think_opening = parser.feed(think_prefix) if (think_prefix and thinking) else []\n",
+            ),
         ),
         (
             "最初のトークン生成時に think_opening イベントを出力",
@@ -188,12 +233,13 @@ def apply_to_dir(basalt_dir: Path, *, check_only: bool = False) -> tuple[bool, l
         content, eol = _normalize_nl(raw)
         file_changed = False
 
-        for desc, old_spec, new in hunks:
-            if new in content:
+        for desc, old_spec, new_spec in hunks:
+            candidates = (old_spec,) if isinstance(old_spec, str) else old_spec
+            replacements = (new_spec,) * len(candidates) if isinstance(new_spec, str) else new_spec
+            if any(rep in content for rep in replacements):
                 logs.append(f"[済] {rel}: {desc}")
                 continue
-            candidates = (old_spec,) if isinstance(old_spec, str) else old_spec
-            matched = [cand for cand in candidates if content.count(cand) == 1]
+            matched = [(cand, rep) for cand, rep in zip(candidates, replacements) if content.count(cand) == 1]
             if len(matched) != 1:
                 counts = [content.count(cand) for cand in candidates]
                 logs.append(
@@ -201,7 +247,7 @@ def apply_to_dir(basalt_dir: Path, *, check_only: bool = False) -> tuple[bool, l
                     "Basalt のバージョン差異がある可能性があります。"
                 )
                 return False, logs
-            content = content.replace(matched[0], new, 1)
+            content = content.replace(matched[0][0], matched[0][1], 1)
             file_changed = True
             logs.append(f"[適用予定] {rel}: {desc}" if check_only else f"[適用] {rel}: {desc}")
 

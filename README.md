@@ -82,7 +82,7 @@ Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt
 
 ## 対象環境
 
-- **Hermes Agent（v0.23.6） ＋ Basalt（v0.6.2 / v0.7.0） ＋ Qwen3.8-Flash-Next 等の中国系モデル専用**です。
+- **Hermes Agent（v0.23.6） ＋ Basalt（v0.6.2 / v0.7.0 / v0.7.1） ＋ Qwen3.8-Flash-Next 等の中国系モデル専用**です。
 - 他の推論サーバー（llama.cpp / vLLM / LM Studio / Ollama 等）やクラウド API での動作はサポート対象外です。MIT ライセンスですので、別環境へ対応させたい場合はご自由に Fork・改変してください。
 
 ### 他環境向けに Fork・移植する際の注意点ガイド
@@ -102,7 +102,7 @@ Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt
 
 #### 2. 入口の `thinking-prefix` パッチを新しい Basalt や他サーバーへ対応させるとき
 - **起きやすい症状**：プラグイン単体でも外国語は修正できますが、入口の防御がないとメイン会話で簡体字や英語が増え、出口の校閲で直す量が増えて遅くなります。
-- **Basalt が新しいバージョン（v0.6.3 以降など）に上がった場合**：
+- **Basalt が新しいバージョン（v0.7.2 以降など）に上がった場合**：
   1. まずは **`python .../apply_patch.py --basalt-dir "<新Basaltのフォルダ>" --check`** を実行してみてください（ファイルは変更されません）。
   2. すべて `[適用予定]` と出れば、新バージョンでもそのまま適用できます。
   3. もし一部に `[不一致]` が出た場合は、Basalt 本体のコードが変わっています。`apply_patch.py` は次の 4 ファイルへ機能を追加しているだけなので、新バージョンの該当箇所に合わせて調整すれば追従できます：
@@ -183,12 +183,12 @@ Step 1 で入ったフォルダの中の `apply_patch.py` を、Basalt のフォ
 実行前に元のファイルは自動で `.bak` としてバックアップされるため、あとからいつでも元に戻せます。
 
 ```powershell
-# Windows (PowerShell) の例（Basalt v0.6.2 / v0.7.0 両対応）
+# Windows (PowerShell) の例（Basalt v0.6.2 / v0.7.0 / v0.7.1 全対応）
 # 1. まずは事前チェック（ファイルは変更されません）
-python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.7.0-windows-x64" --check
+python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.7.1-windows-x64" --check
 
 # 2. 問題なければ適用
-python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.7.0-windows-x64"
+python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.7.1-windows-x64"
 ```
 
 > ※macOS / Linux では `~/.hermes/plugins/jp-normalizer-for-chinese-model/basalt-thinking-prefix/apply_patch.py` を指定してください。手動で `git clone` したフォルダから直接実行することもできます。
@@ -311,7 +311,7 @@ invalid peer certificate: UnknownIssuer
 1. **Basalt パッチを元に戻す**（適用時に自動作成された `.bak` から復元されます）
    ```powershell
    # Windows (PowerShell) の例（macOS / Linux は ~/.hermes/plugins/... を指定）
-   python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.6.2-windows-x64" --revert
+   python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-thinking-prefix\apply_patch.py" --basalt-dir "C:\Basalt\basalt-v0.7.1-windows-x64" --revert
    ```
    あわせて、`basalt_config.local.json` に追加した `"thinking-prefix"` の行を削除します。
 2. **Hermes プラグインを削除する**

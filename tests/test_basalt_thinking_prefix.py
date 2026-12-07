@@ -52,8 +52,9 @@ def test_patcher_roundtrip(patcher):
             assert ok, logs
             for rel, hunks in patcher.PATCH_SPEC.items():
                 patched = (root / rel).read_text(encoding="utf-8")
-                for _, _, new in hunks:
-                    assert new in patched, f"Missing hunk in {rel}"
+                for _, old, new in hunks:
+                    expected_new = new[min(variant_idx, len(new) - 1)] if isinstance(new, tuple) else new
+                    assert expected_new in patched, f"Missing hunk in {rel}"
                 assert (root / rel).with_suffix(".py.bak").is_file()
 
             # 3. second apply is idempotent (all [済])
