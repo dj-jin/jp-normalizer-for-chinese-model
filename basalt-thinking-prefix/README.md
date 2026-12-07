@@ -22,12 +22,11 @@ python basalt-thinking-prefix/apply_patch.py --basalt-dir "C:\Basalt\basalt-v0.7
 
 ### 3. `basalt_config.local.json` に設定を足して再起動する
 
-モデル設定に `"thinking-prefix"` を追加します（全体例：[basalt_config.example.json](./basalt_config.example.json)）。Basalt v0.6.2 では校閲時にメイン会話の KV キャッシュが消えないよう `"parallel": 2` も併記してください（v0.7.0 以降は動的スロット化により `"parallel"` 不要）。
+モデル設定に `"thinking-prefix"` を追加します（全体例：[basalt_config.example.json](./basalt_config.example.json)）。
 
 ```json
 {
   "alias": "qwen38-fn",
-  "parallel": 2,
   "fit-max-tokens": true,
   "thinking-prefix": "日本語で考える。ここでは、"
 }

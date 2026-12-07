@@ -133,8 +133,8 @@ Qwen3.8-FN や DeepSeek などの中国系モデルを **Hermes Agent ＋ Basalt
 
 #### 3. サーバーの同時実行スロット数は「2 以上」にする
 - **起きやすい症状**：校閲自体は数秒で終わるのに、次のターンでメイン会話の読み込みが毎回最初からやり直しになり、極端に遅くなる。
-- **原因**：校閲はメイン会話とは別の LLM リクエストとして飛ぶため、推論サーバーが 1 スロット（`parallel: 1`）しかないと、校閲のたびにメイン会話の記憶（KV キャッシュ）が追い出されてしまいます。
-- **直し方**：移植先でも同時処理スロットを **2 以上** にしてください（例：Basalt v0.6.2 の `"parallel": 2`、llama.cpp の `-np 2` など。Basalt v0.7.0 以降は動的スロット化されたため `"parallel"` は不要で、必要に応じて `engine.conversation-cache-mib` を設定します）。
+- **原因**：校閲はメイン会話とは別の LLM リクエストとして飛ぶため、推論サーバーが 1 スロットしかないと、校閲のたびにメイン会話の記憶（KV キャッシュ）が追い出されてしまいます。
+- **直し方**：移植先のサーバー（llama.cpp の `-np 2` など）では同時処理スロットを **2 以上** にしてください（Basalt v0.7.0 以降は動的スロット化されているため設定不要です）。
 
 #### 4. モデルごとの `temperature` と校閲ルールを調整する
 - **起きやすい症状**：同じ表現を延々と繰り返すループに入る、または意図しない言い換えが増える。
@@ -193,18 +193,17 @@ python "$env:LOCALAPPDATA\hermes\plugins\jp-normalizer-for-chinese-model\basalt-
 
 > ※macOS / Linux では `~/.hermes/plugins/jp-normalizer-for-chinese-model/basalt-thinking-prefix/apply_patch.py` を指定してください。手動で `git clone` したフォルダから直接実行することもできます。
 
-次に、Basalt の設定ファイル（`basalt_config.local.json`）へ `"thinking-prefix"` と `"parallel": 2` を書き足します（設定例：[basalt-thinking-prefix/basalt_config.example.json](./basalt-thinking-prefix/basalt_config.example.json)、詳しい説明：[basalt-thinking-prefix/README.md](./basalt-thinking-prefix/README.md)）。
+次に、Basalt の設定ファイル（`basalt_config.local.json`）へ `"thinking-prefix"` を書き足します（設定例：[basalt-thinking-prefix/basalt_config.example.json](./basalt-thinking-prefix/basalt_config.example.json)、詳しい説明：[basalt-thinking-prefix/README.md](./basalt-thinking-prefix/README.md)）。
 
 ```json
 {
   "alias": "qwen38-fn",
-  "parallel": 2,
   "fit-max-tokens": true,
   "thinking-prefix": "日本語で考える。ここでは、"
 }
 ```
 
-> **ちょっとしたコツ**: Basalt v0.6.2 では `"parallel": 2` 以上にしておくと、校閲を別の枠で処理してくれるためメイン会話の記憶（KV キャッシュ）が消えずに済みます。Basalt v0.7.0 以降では `"parallel"` は不要（動的スロット）なので削除し、RAM に余裕があれば `engine.conversation-cache-mib` の設定をおすすめします。
+> **ちょっとしたコツ**: RAM に余裕があれば `engine.conversation-cache-mib` を設定しておくと、校閲を挟んでもメイン会話のキャッシュが RAM へ退避され、次の返答も速いまま保てます。
 
 最後に **Basalt** と **Hermes（または Hermes Desktop）** を再起動すれば導入完了です！
 

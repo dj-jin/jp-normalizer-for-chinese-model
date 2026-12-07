@@ -5,7 +5,6 @@
       "alias": "qwen38-fn",
       "model": "path/to/Qwen3.8-FN.basalt",
       "max-context": 131072,
-      "parallel": 2,
       "fit-max-tokens": true,
       "thinking-prefix": "日本語で考える。ここでは、"
     }
