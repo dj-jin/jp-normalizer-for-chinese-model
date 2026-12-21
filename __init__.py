@@ -610,6 +610,33 @@ def _extract_stream_delta_text(chunk: Any) -> str:
     return content if isinstance(content, str) else ""
 
 
+_LAST_LLM_SERVER_SECONDS = threading.local()
+
+
+def _extract_timings_seconds(obj: Any) -> Optional[float]:
+    """Extract pure server inference time (prompt_ms + predicted_ms/decode_ms) in seconds, excluding queue wait."""
+    if obj is None:
+        return None
+    timings = obj.get("timings") if isinstance(obj, dict) else getattr(obj, "timings", None)
+    if timings is None:
+        extra = getattr(obj, "model_extra", None)
+        if isinstance(extra, dict):
+            timings = extra.get("timings")
+    if not isinstance(timings, dict):
+        return None
+    p_ms = timings.get("prompt_ms")
+    d_ms = timings.get("predicted_ms")
+    if d_ms is None:
+        d_ms = timings.get("decode_ms")
+    if p_ms is None and d_ms is None:
+        return None
+    try:
+        total_ms = (float(p_ms) if p_ms is not None else 0.0) + (float(d_ms) if d_ms is not None else 0.0)
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, total_ms / 1000.0)
+
+
 def _call_diff_llm_fast(
     ctx: Any,
     messages: list[dict[str, str]],
@@ -624,6 +651,7 @@ def _call_diff_llm_fast(
     Streams chunks when possible so live progress percentage can update while edits arrive.
     Returns the raw JSON text on success, or ``None`` to fall back cleanly to ``ctx.llm.complete``.
     """
+    _LAST_LLM_SERVER_SECONDS.value = None
     llm = getattr(ctx, "llm", None)
     if llm is None or type(llm).__name__ != "PluginLlm" or getattr(llm, "_sync_caller", None) is not None:
         return None
@@ -670,8 +698,12 @@ def _call_diff_llm_fast(
                 parts: list[str] = []
                 max_char_pos = 0
                 search_cursor = 0
+                stream_server_s: Optional[float] = None
                 try:
                     for chunk in stream_obj:
+                        chunk_secs = _extract_timings_seconds(chunk)
+                        if chunk_secs is not None:
+                            stream_server_s = chunk_secs
                         delta = _extract_stream_delta_text(chunk)
                         if not delta:
                             continue
@@ -707,6 +739,7 @@ def _call_diff_llm_fast(
                             pass
                 joined = "".join(parts)
                 if joined.strip():
+                    _LAST_LLM_SERVER_SECONDS.value = stream_server_s
                     return joined
         except Exception as exc:
             logger.debug("jp-normalizer streaming fast review attempt failed; trying next fallback: %s", exc)
@@ -721,6 +754,7 @@ def _call_diff_llm_fast(
             )
             text = _extract_text(resp)
             if isinstance(text, str) and text.strip():
+                _LAST_LLM_SERVER_SECONDS.value = _extract_timings_seconds(resp)
                 return text
         except Exception as exc:
             logger.debug("jp-normalizer fast non-thinking review attempt failed: %s", exc)
@@ -1523,6 +1557,7 @@ def _review_diff(
     started_at: Optional[float] = None,
     records_out: Optional[list[dict[str, Any]]] = None,
     missed_followup: bool = False,
+    server_elapsed_out: Optional[list[Optional[float]]] = None,
 ) -> tuple[str, int]:
     """Read text in 1 LLM call, obtain clause-level diff edits JSON, and apply patches in Python (0 ms)."""
     review_input = _extract_followup_excerpt(masked_text) if missed_followup else None
@@ -1550,6 +1585,7 @@ def _review_diff(
         "hasHints": bool(hints),
     })
     call_t0 = time.monotonic()
+    _LAST_LLM_SERVER_SECONDS.value = None
     try:
         stream_cb = progress.on_stream_progress if progress is not None else None
         edits = _correct_diff(
@@ -1559,7 +1595,10 @@ def _review_diff(
             on_stream_progress=stream_cb,
         )
         patched, applied = _apply_diff_edits(masked_text, edits)
-        call_elapsed = max(0, int(round(time.monotonic() - call_t0)))
+        server_s = getattr(_LAST_LLM_SERVER_SECONDS, "value", None)
+        if server_elapsed_out is not None:
+            server_elapsed_out.append(server_s)
+        call_elapsed = max(0, int(round(server_s if server_s is not None else (time.monotonic() - call_t0))))
         if records_out is not None:
             total = len(applied)
             for idx, (before, after) in enumerate(applied, 1):
@@ -1575,7 +1614,10 @@ def _review_diff(
                 })
         return patched, len(applied)
     except Exception as exc:
-        call_elapsed = max(0, int(round(time.monotonic() - call_t0)))
+        server_s = getattr(_LAST_LLM_SERVER_SECONDS, "value", None)
+        if server_elapsed_out is not None:
+            server_elapsed_out.append(server_s)
+        call_elapsed = max(0, int(round(server_s if server_s is not None else (time.monotonic() - call_t0))))
         if records_out is not None:
             records_out.append({
                 "part": 1,
@@ -1731,6 +1773,7 @@ def gate_text(ctx: Any, original: str, session_id: str = "", platform: str = "")
     attempts_run = 0
     no_progress_streak = 0
     missed_followup = False
+    server_elapsed_samples: list[Optional[float]] = []
     initial_targets = sum(1 for item in found["odd"] if item.get("severity") == "suspected") or len(found["odd"])
     progress = _ReviewProgress(ctx, session_id, initial_targets=initial_targets)
     try:
@@ -1749,6 +1792,7 @@ def gate_text(ctx: Any, original: str, session_id: str = "", platform: str = "")
                     started_at=t0,
                     records_out=attempt_records,
                     missed_followup=missed_followup,
+                    server_elapsed_out=server_elapsed_samples,
                 )
                 restored_attempt_records = _restore_review_records(attempt_records, code_prot)
                 last_attempt_records = restored_attempt_records
@@ -1797,7 +1841,10 @@ def gate_text(ctx: Any, original: str, session_id: str = "", platform: str = "")
                     "edits": total_edits,
                     "changed": changed,
                 })
-                elapsed_s = max(0, int(round(time.monotonic() - t0)))
+                if server_elapsed_samples and all(s is not None for s in server_elapsed_samples):
+                    elapsed_s = max(0, int(round(sum(s for s in server_elapsed_samples if s is not None))))
+                else:
+                    elapsed_s = max(0, int(round(time.monotonic() - t0)))
                 done_msg = (
                     f"日本語の校閲が完了しました · {total_edits}箇所修正({elapsed_s}秒)"
                     if total_edits > 0
